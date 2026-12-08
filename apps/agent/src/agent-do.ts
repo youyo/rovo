@@ -734,7 +734,19 @@ export class AgentDO extends DurableObject<Env> {
     defaults: { model: this.initialModel() },
   });
 
-  readonly lifecycle = Lifecycle.install(this).use(this.harness);
+  /**
+   * 終端の DO（と start より先に取り消された DO）では、Pi の Harness を Lifecycle に載せない（PR-0.5。ADR-02 の補足 2）。
+   * PiHarness は載っていれば Lifecycle の起動（RPC の lifecycle.start()・alarm・fetch のどれでも）で必ず Pi を開き
+   * （onStart の _open）、依存を上げた後の Pi は開いた DO の SQLite を戻せない形に移行する。載せなければ、どの入口からも
+   * 開く経路が無い（未登録の capability は lifecycle に触れた時点で例外になり、I/O の前に止まる）。
+   * store は Lifecycle より先に作られるので、構築時に永続化した phase で決められる。終端からは戻らないので、決めた後に
+   * 変わる向きは「載っている DO が実行中に終端になる」だけ（その回は開いたまま。終端の分岐は Harness を呼ばない）。
+   */
+  private readonly piRetired = this.harnessRetired();
+
+  readonly lifecycle = this.piRetired
+    ? Lifecycle.install(this)
+    : Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1101,6 +1113,28 @@ export class AgentDO extends DurableObject<Env> {
   }
 
   /** tombstone・停止の意図・終端のいずれか。以後は新しい入力（回答・steer）を Pi に渡さない。 */
+  /**
+   * Pi を二度と動かさない DO か: 終端（完了・失敗・取消し・予算超過）か、start より先に cancel された（tombstone だけで
+   * fingerprint が無い。以後の start は cancelled を返すので、Pi を使うことが無い）。
+   */
+  private harnessRetired(): boolean {
+    return (
+      isTerminal(this.store.phase()) ||
+      (this.store.meta("tombstone") === true && this.store.meta("fingerprint") === undefined)
+    );
+  }
+
+  /** 自分の時間のジョブ（deadline・tick。deadline の id は回答待ちの input_timeout にも使う）を消す。失敗しても止めない。 */
+  private async retireTimerJobs(): Promise<void> {
+    for (const id of ["deadline", "tick"]) {
+      try {
+        await this.lifecycle.jobs.cancel(id);
+      } catch {
+        // 残っても、終端の onJob は何もせずに消す
+      }
+    }
+  }
+
   private refused(): boolean {
     return (
       this.store.meta("tombstone") === true ||
@@ -1263,8 +1297,11 @@ export class AgentDO extends DurableObject<Env> {
       }
     });
     if (firstTime) this.audit("agent_cancelled", { caller: "parent", reason });
-    // 意図を記録したら、すぐに Sandbox の破棄と Pi の abort を始める（patch の取得はしない）
-    const { sandbox, abort } = this.beginStop("cancel", started);
+    // 意図を記録したら、すぐに Sandbox の破棄と Pi の abort を始める（patch の取得はしない）。
+    // 終端の DO には止める run が無い。新しい abort は Pi を開くので始めず、Sandbox の停止（の再試行）と finalSeq だけを返す
+    // （PR-0.5）。ただし、このインスタンスで確定の前に始めた abort が終わっていなければ、その完了を待つ（新しくは呼ばない）
+    const joinAbort = !isTerminal(this.store.phase()) || this.aborting !== undefined;
+    const { sandbox, abort } = this.beginStop("cancel", started && joinAbort);
     const work = (async (): Promise<CancelResult> => {
       // モデルの停止を待って最終 usage を保存し、終端を確定する
       if (started && !isTerminal(this.store.phase())) await this.finalize(undefined, abort);
@@ -2291,6 +2328,11 @@ export class AgentDO extends DurableObject<Env> {
   }
 
   async onStart(): Promise<void> {
+    // 終端の DO（Pi を載せていない）: この PR より前に終端になり、期限・見張りのジョブが残っている DO を片付ける
+    if (this.piRetired) {
+      await this.retireTimerJobs();
+      return;
+    }
     if (this.store.meta("launched") && !isTerminal(this.store.phase())) {
       const pending = this.store.meta<string | null>("pending_resume");
       if (pending) void this.resumeFromAnswer(pending).catch(() => undefined);
@@ -2724,6 +2766,8 @@ export class AgentDO extends DurableObject<Env> {
       this.store.setPhase(decision.phase, decision.reason);
       this.requests = [];
     });
+    // 終端を確定したら、自分の期限・見張りのジョブを消す（残すと、再起動のあとの alarm が終端の DO を起こす。PR-0.5）
+    if (isTerminal(this.store.phase())) await this.retireTimerJobs();
   }
 
   /** p の完了を ms まで待つ。待ち切れなければ true（p の失敗は完了として扱う）。 */

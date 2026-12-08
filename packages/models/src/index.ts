@@ -30,11 +30,11 @@ export const MODEL_CATALOG_IDS: Readonly<Record<string, string>> = {
   "openai/gpt-6.1-sol": "gpt-6.1-sol",
   "openai/gpt-6-astra": "gpt-6-astra",
   // Workers AI（D10b）。Workers の無料プランでも使えるものだけ（kimi-k2.7-code・glm-5.x・deepseek-v4 は有料プラン専用なので入れない）。
+  // nemotron-3-120b-a12b は pi-ai 1.7.0 でカタログから消えたので外した。
   // カタログのキーは `workers-ai/@cf/...`（gateway カタログの "openai-completions"）。Pi（createAI）に渡す id は `@cf/...`（piModelId）。
   "workers-ai/@cf/openai/gpt-oss-120b": "workers-ai/@cf/openai/gpt-oss-120b",
   "workers-ai/@cf/openai/gpt-oss-20b": "workers-ai/@cf/openai/gpt-oss-20b",
   "workers-ai/@cf/qwen/qwen3.8-27b": "workers-ai/@cf/qwen/qwen3.8-27b",
-  "workers-ai/@cf/nvidia/nemotron-3-120b-a12b": "workers-ai/@cf/nvidia/nemotron-3-120b-a12b",
   "workers-ai/@cf/zai-org/glm-4.7-flash": "workers-ai/@cf/zai-org/glm-4.7-flash",
   "workers-ai/@cf/google/gemma-4-26b-a4b-it": "workers-ai/@cf/google/gemma-4-26b-a4b-it",
 };
@@ -54,11 +54,29 @@ export function providerOf(modelId: string): ModelProvider | undefined {
 }
 
 /**
- * Pi（agents の createAI）に渡す id。Workers AI は `@cf/...`（createAI は `workers-ai/...` の specifier を TypeError で拒否し、
- * `@cf/` の id を env.AI.run に流す）。それ以外は rovo の id のまま（`<プロバイダー>/<カタログの id>` の specifier）。
+ * Pi（agents の createAI）に渡す id。
+ * - Workers AI は `@cf/...`（createAI は `workers-ai/...` の specifier を TypeError で拒否し、`@cf/` の id を env.AI.run に流す）
+ * - Anthropic は AI Gateway のカタログ（env.AI.run の /run）の綴り。版の数字の間の `-` を `.` にする
+ *   （`anthropic/claude-sonnet-5-5` → `anthropic/claude-sonnet-5.5`）。agents 0.35.0 の createAI はこの綴りで pi-ai のカタログを引き、
+ *   ハイフンの綴りは TypeError で拒否する（agents の gatewayCatalogId と同じ規則。全モデルで解決できることを agent の unit テストが確かめる）
+ * - それ以外（OpenAI）は rovo の id のまま（`<プロバイダー>/<カタログの id>` の specifier）
+ * rovo の公開の id は変えない（task_start の model・models_list はハイフンのまま）。
  */
 export function piModelId(modelId: string): string {
-  return modelId.startsWith(WORKERS_AI_PREFIX) ? modelId.slice(WORKERS_AI_PREFIX.length) : modelId;
+  if (modelId.startsWith(WORKERS_AI_PREFIX)) return modelId.slice(WORKERS_AI_PREFIX.length);
+  if (modelId.startsWith("anthropic/")) return modelId.replace(/(\d)-(\d)(?!\d)/g, "$1.$2");
+  return modelId;
+}
+
+/**
+ * Pi の id（piModelId の値）・カタログの id・rovo の id のどれかから、rovo の id を引く。許可リストに無ければ undefined。
+ * Pi が返す Model.id は Pi の id なので、モデルごとの表（THINKING_OFF・PRICE_OVERRIDES）を引くときに使う。
+ */
+export function rovoModelIdOf(id: string): string | undefined {
+  if (Object.hasOwn(MODEL_CATALOG_IDS, id)) return id;
+  return Object.keys(MODEL_CATALOG_IDS).find(
+    (k) => piModelId(k) === id || MODEL_CATALOG_IDS[k] === id,
+  );
 }
 
 /**
@@ -74,7 +92,6 @@ export const DEFAULT_MODEL_ORDER: readonly string[] = [
   "workers-ai/@cf/openai/gpt-oss-120b",
   "workers-ai/@cf/openai/gpt-oss-20b",
   "workers-ai/@cf/qwen/qwen3.8-27b",
-  "workers-ai/@cf/nvidia/nemotron-3-120b-a12b",
   "workers-ai/@cf/zai-org/glm-4.7-flash",
   "workers-ai/@cf/google/gemma-4-26b-a4b-it",
   "openai/gpt-6.1-sol",
@@ -96,25 +113,23 @@ export function pickDefaultModel(
 export type ThinkingOff = "between_tools" | "disabled";
 
 /**
- * モデルごとの「思考をオフにするときの値」（rovo の id → 値）。Pi は一律 disabled を送るが、
- * モデルによって受け付ける値が違う（本番の AI Gateway のログで確認）:
- * - sonnet-5-5: disabled を 400 で拒否し between_tools を要求する
+ * モデルごとの「思考をオフにするときの値」（rovo の id → 値）。Pi は思考を使わないとき（reasoning 未指定）に、カタログの
+ * thinkingLevelMap.off が null でないモデルへ thinking: {type:"disabled"} を送るが、モデルによって受け付ける値が違う
+ * （本番の AI Gateway のログで確認）:
  * - haiku-5-5: between_tools を 400 で拒否する（"thinking.type.between_tools" is not supported）ので disabled のまま
- * - opus-5-5: between_tools を 400 で拒否する（haiku と同じ）ので disabled のまま（本番で確認済み 2026-10-20）
- * - fable-5-1: カタログの thinkingLevelMap.off が null で Pi が disabled を送らないので対象外（載せない）
+ * - sonnet-5-5・opus-5-5・fable-5-1: pi-ai 1.8.0 のカタログでは off が null で、Pi は disabled を送らない（thinking を付けない）
+ *   ので対象外。pi-ai 1.3.0 の時代は off が null でなく、sonnet-5-5 は disabled を 400 で拒否して between_tools を要求し、
+ *   opus-5-5 は between_tools を拒否した（本番で確認済み 2026-10-20）。off が null でなくなったら、その値で表に戻す
+ *   （unit テストが、表とカタログの off の食い違いを知らせる）
  * OpenAI は対象外。表に無いモデルは置き換えない（Pi の値のまま）。
  */
 export const THINKING_OFF: Readonly<Record<string, ThinkingOff>> = {
-  "anthropic/claude-sonnet-5-5": "between_tools",
   "anthropic/claude-haiku-5-5": "disabled",
-  "anthropic/claude-opus-5-5": "disabled", // 本番で確認済み 2026-10-20
 };
 
-/** rovo の id またはカタログの id から、思考オフの値を引く。表に無ければ undefined（置き換えない）。 */
+/** rovo の id・カタログの id・Pi の id から、思考オフの値を引く。表に無ければ undefined（置き換えない）。 */
 export function thinkingOffFor(modelId: string): ThinkingOff | undefined {
-  const rovoId = Object.hasOwn(MODEL_CATALOG_IDS, modelId)
-    ? modelId
-    : Object.keys(MODEL_CATALOG_IDS).find((k) => MODEL_CATALOG_IDS[k] === modelId);
+  const rovoId = rovoModelIdOf(modelId);
   if (rovoId === undefined || !Object.hasOwn(THINKING_OFF, rovoId)) return undefined;
   return THINKING_OFF[rovoId];
 }
@@ -281,24 +296,19 @@ function readEntry(id: string, raw: unknown): ModelInfo | undefined {
 /**
  * 単価の上書き（rovo の id → 上書きする項目。USD / 100 万トークン）。カタログより優先する。
  *
- * 理由: pi-ai 1.3.0 の cloudflare-ai-gateway.json は claude-sonnet-5-5 の cacheRead を 0.2 としているが、これは誤り。
- * Claude API の公式の価格ページでは Sonnet 5.5 の cache read は $0.10（基本の入力 $2 の 0.05 倍）で、
- * 同じ pi-ai の anthropic.json も 0.1。AI Gateway のログとも 1 トークン単位で照合済み（差は cache read の単価だけ）。
- * ここで直さないと、models_list の単価も、タスク・consult・review の費用（Pi の cost.total）も 2 倍で計上される。
- *
+ * カタログの単価に誤りが見つかったときに使う（公式の価格ページと AI Gateway のログで照合してから載せる）。
  * カタログが正しい値になったら、この表から外す（unit テストが、上書きとカタログが同じ値になったら失敗して知らせる）。
+ * 履歴: pi-ai 1.3.0 の claude-sonnet-5-5 の cacheRead 0.2（正しくは 0.1）を上書きしていた。1.5.2 で直ったので外した。
  */
 export const PRICE_OVERRIDES: Readonly<
   Record<
     string,
     Readonly<Partial<{ input: number; output: number; cacheRead: number; cacheWrite: number }>>
   >
-> = {
-  "anthropic/claude-sonnet-5-5": { cacheRead: 0.1 },
-};
+> = {};
 
 /**
- * そのモデルの単価の上書き（Pi の Model.cost に重ねる項目）。上書きが無ければ undefined。
+ * そのモデルの単価の上書き（Pi の Model.cost に重ねる項目）。rovo の id でも Pi の id でも引ける。上書きが無ければ undefined。
  * agent が Pi のモデル呼び出しの直前に model.cost へ重ね、Pi が計算する cost.total も上書き後の単価にする。
  */
 export function priceOverrideFor(
@@ -306,7 +316,10 @@ export function priceOverrideFor(
 ):
   | Readonly<Partial<{ input: number; output: number; cacheRead: number; cacheWrite: number }>>
   | undefined {
-  return Object.hasOwn(PRICE_OVERRIDES, modelId) ? PRICE_OVERRIDES[modelId] : undefined;
+  const rovoId = rovoModelIdOf(modelId);
+  return rovoId !== undefined && Object.hasOwn(PRICE_OVERRIDES, rovoId)
+    ? PRICE_OVERRIDES[rovoId]
+    : undefined;
 }
 
 const INFOS: ReadonlyMap<string, ModelInfo> = (() => {
@@ -410,11 +423,10 @@ export const EFFORTS: Readonly<Record<string, Effort>> = {
   "openai/gpt-6-sol": "medium",
   "openai/gpt-6.1-sol": "medium",
   "openai/gpt-6-astra": "low",
-  // Workers AI: 6 つとも low から。gemma は low を受け付けない（Workers AI のレジストリでは off / high だけ）ので high
+  // Workers AI: low から。gemma は high（pi-ai 1.3.0 の Workers AI のレジストリでは off / high だけで、low を受け付けなかった）
   "workers-ai/@cf/openai/gpt-oss-120b": "low",
   "workers-ai/@cf/openai/gpt-oss-20b": "low",
   "workers-ai/@cf/qwen/qwen3.8-27b": "low",
-  "workers-ai/@cf/nvidia/nemotron-3-120b-a12b": "low",
   "workers-ai/@cf/zai-org/glm-4.7-flash": "low",
   "workers-ai/@cf/google/gemma-4-26b-a4b-it": "high",
 };

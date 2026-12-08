@@ -90,6 +90,18 @@ mkdir -p "$work/h/apps/web"
 printf '%s\nconst accountId = "%s";\n' "$gen" "$hex32" > "$work/h/apps/web/worker-configuration.d.ts"
 commit "$work/h" "add" "x"
 "$scan" "$work/h" >/dev/null 2>&1; expect "(e2) 同じファイルでも別の行の 32 桁は検出する" 1 $?
+mk "$work/h2"
+printf '  agents@0.35.0(%s):\n    resolution: {}\n        version: 0.35.0(%s)\n' "$hex32" "$hex32" > "$work/h2/pnpm-lock.yaml"
+commit "$work/h2" "add" "x"
+"$scan" "$work/h2" >/dev/null 2>&1; expect "(e3) pnpm-lock.yaml の版の接尾辞の hash は許可する" 0 $?
+mk "$work/h3"
+printf '        version: 0.35.0(%s)\naccount_id: %s\n' "$hex32" "$hex32" > "$work/h3/pnpm-lock.yaml"
+commit "$work/h3" "add" "x"
+"$scan" "$work/h3" >/dev/null 2>&1; expect "(e4) pnpm-lock.yaml でも版の接尾辞でない 32 桁は検出する" 1 $?
+mk "$work/h4"
+printf '        version: 0.35.0(%s)\n' "$hex32" > "$work/h4/notes.yaml"
+commit "$work/h4" "add" "x"
+"$scan" "$work/h4" >/dev/null 2>&1; expect "(e5) pnpm-lock.yaml 以外では同じ形でも検出する" 1 $?
 
 # (f) .claude/ は settings.json だけ追跡してよい
 mk "$work/i"

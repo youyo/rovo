@@ -1,4 +1,4 @@
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { type AssistantMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { modelInfo } from "@rovo/models";
 import { describe, expect, it } from "vitest";
 import { createModelAccess } from "../../src/agent/model-access";
@@ -8,6 +8,7 @@ import {
   isProviderQuotaExhausted,
   upstreamStatus,
 } from "../../src/pi/guard-provider";
+import realCreditExhausted from "./fixtures/openai-credit-balance-exhausted.json";
 
 // プロバイダーの残高切れ（OpenAI の response.failed の insufficient_quota / credit_balance_exhausted）の判定。
 // 手書きの AssistantMessage ではなく、偽の AI バインディングから実際の SSE を流し、createAI（agents）→ pi-ai の
@@ -181,6 +182,69 @@ describe("isProviderQuotaExhausted（残高切れの判定。createAI の経路�
     expect(isProviderQuotaExhausted({ ...message, api: "anthropic-messages" })).toBe(false);
     expect(isProviderQuotaExhausted({ ...message, stopReason: "aborted" })).toBe(false);
     expect(isProviderQuotaExhausted({ ...message, errorMessage: undefined })).toBe(false);
+  });
+});
+
+// 本番（2026-12-08）の AI Gateway のログにあった実物の応答。ゲートウェイの HTTP は 200 で、ストリームは
+// response.created → response.in_progress → error（error.type / error.code が入れ子。message は無い）→ response.failed の順。
+// OpenAI の SSE はイベントごとに「event: <type>」の行を付けて送る
+function realCreditExhaustedSse(): Response {
+  const body = realCreditExhausted.streamed_data
+    .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+    .join("");
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
+describe("本番の形の残高切れ（実物の SSE。error イベントの後に response.failed）", () => {
+  it("createAI の経路で作ったメッセージは残高切れと判定する", async () => {
+    const { message, calls } = await callOpenAI(realCreditExhaustedSse);
+    expect(calls).toHaveLength(1);
+    expect(message.stopReason).toBe("error");
+    expect(message.api).toBe("openai-responses");
+    expect(upstreamStatus(message)).toBeUndefined();
+    // response.failed の error（code だけで message は無い）を pi-ai が「<code>: <message>」にした文
+    expect(message.errorMessage).toBe("credit_balance_exhausted: no message");
+    expect(isProviderQuotaExhausted(message)).toBe(true);
+  });
+
+  it("guardProvider の onResult に渡るメッセージも残高切れと判定する（タスクの経路）", async () => {
+    const { binding } = fakeAI(realCreditExhaustedSse);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    // onResult は上流の結果を読み終えた後に呼ばれる（out.result() の解決より後になりうる）ので、呼ばれるのを待つ
+    let resolveSeen: (m: AssistantMessage) => void = () => {};
+    const seen = new Promise<AssistantMessage>((r) => {
+      resolveSeen = r;
+    });
+    const provider = guardProvider(
+      access.provider,
+      async () => ({ maxTokens: 100, metadata: {} }),
+      {
+        onResult: (m) => resolveSeen(m),
+      },
+    );
+    const message = await provider
+      .streamSimple(access.model(OPENAI), context(), { maxTokens: 100 })
+      .result();
+    expect(message.stopReason).toBe("error");
+    expect(isProviderQuotaExhausted(await seen)).toBe(true);
+  });
+
+  it("runModelStep（consult の経路）は quotaExhausted を立て、上流は 1 回しか呼ばない", async () => {
+    const { binding, calls } = fakeAI(realCreditExhaustedSse);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    const price = modelInfo(OPENAI)?.price;
+    if (!price) throw new Error("no price");
+    const step = await runModelStep({
+      provider: guardProvider(access.provider, async () => ({ maxTokens: 100, metadata: {} })),
+      model: access.model(OPENAI),
+      price,
+      messages: [{ role: "user", content: "question" }],
+      maxTokens: 100,
+      metadata: {},
+      now: 1,
+    });
+    expect(calls).toHaveLength(1);
+    expect(step).toMatchObject({ kind: "error", quotaExhausted: true, costUsd: 0 });
   });
 });
 

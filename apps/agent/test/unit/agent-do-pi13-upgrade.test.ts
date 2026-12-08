@@ -349,3 +349,43 @@ describe("G5（記録）: 1.3.0 で「署名つきの思考 → ツール → �
     expect(await schemaVersion(fx.stub)).toBeGreaterThan(1);
   });
 });
+
+// G5 の変種（記録）: 本番の 1.3.0 のタスクは、セッションのモデルを rovo の Anthropic の id（ハイフン表記。sessionModelRef の
+// 1.3.0 の時代の値）で持つ。0.35.0 の registry はドット表記で引くので、この参照は解決できない（model-access.test.ts の G1）。
+// fixture のセッションのモデルの設定をその値に置き換え、回答したときの終わり方を記録する（台本のモデルは使われない）。
+// テストの registry には "cloudflare" のプロバイダー自体が無い点は本番と違うが、「参照が解決できない」点は同じ
+describe("G5 の変種（記録）: セッションのモデルが 1.3.0 の Anthropic の id のタスクに、0.35.0 で回答する", () => {
+  it("回答はモデルを呼ばずに failed（model_error: no_model）で終わる（再開できない）", async () => {
+    const fx = newFixture("pi13-waiting", waitingScript());
+    const legacyRef = JSON.stringify({
+      model: { provider: "cloudflare", modelId: "anthropic/claude-sonnet-5-5" },
+    });
+    const db: DbDump = {
+      ...waitingDb,
+      tables: waitingDb.tables.map((t) =>
+        t.name !== "pi_document_revisions"
+          ? t
+          : {
+              ...t,
+              rows: t.rows.map((r) =>
+                r[4] === '{"model":{"provider":"scripted","modelId":"script-1"}}'
+                  ? [...r.slice(0, 4), legacyRef]
+                  : r,
+              ),
+            },
+      ),
+    };
+    expect(JSON.stringify(db)).toContain("anthropic/claude-sonnet-5-5");
+    await restored(fx, db, { observe: false });
+
+    // 回答は受け付ける（ok）が、Pi はセッションのモデルを引けず no_model で run を終え、タスクは failed になる。
+    // 本番で更新の手順（未終了のタスクが 0 になってから切り替える）を守らなかったときに起きること
+    expect(await fx.stub.answer("q-1", "sqlite")).toEqual({ ok: true });
+    expect(await waitForTerminal(fx)).toBe("failed");
+    expect(await fx.stub.getResult()).toMatchObject({
+      status: "failed",
+      reason: "model_error: no_model",
+    });
+    expect(fx.modelCalls.count).toBe(0);
+  });
+});

@@ -91,26 +91,55 @@ async function terminalTask(name: string, kind: "completed" | "cancelled"): Prom
 
 /**
  * 1.3.0 の時代の終端の DO が持っていたジョブを戻す（この PR の前は、終端でも deadline・tick を消していなかった。
- * Pi の wake は Pi の capability が持つ）。tick と wake は期限を過ぎた状態、deadline は先の時刻。物理の alarm は遠い先に置き、
- * 勝手に発火させない（alarm の入口は runDurableObjectAlarm で明示的に走らせる）。
+ * Pi の wake は Pi の capability が持つ）。tick と wake は期限を過ぎた状態、deadline は先の時刻。wake は PiHarness が積むのと
+ * 同じ形（singleflight・recovery_loop）で、待機中に evict された形（running=1、hung の上限を過ぎた）も置く。
+ * 再起動後の新しいインスタンス（Pi を載せていない）に生の SQL で置くので、置いた時点では何も動かない。物理の alarm は遠い先に
+ * 置き、勝手に発火させない（alarm の入口は runDurableObjectAlarm で明示的に走らせる）。
  */
 async function plantLegacyJobs(stub: Stub): Promise<void> {
-  // 終端の直後の後始末（停止・確定の続き）が落ち着くのを待ってから置く
-  await new Promise((r) => setTimeout(r, 200));
   await runInDurableObject(stub, async (_i, state) => {
     const now = Date.now();
-    const put = (id: string, capability: string, fn: string, time: number, payload: unknown) =>
+    const put = (
+      id: string,
+      capability: string,
+      fn: string,
+      time: number,
+      payload: unknown,
+      wake?: { running: number; startedAt: number | null },
+    ) =>
       state.storage.sql.exec(
-        "INSERT OR REPLACE INTO cf_agents_jobs (id, capability, fn, time, payload) VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO cf_agents_jobs (id, capability, fn, time, payload, singleflight, recovery_loop, running, execution_started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         capability,
         fn,
         time,
         payload === null ? null : JSON.stringify(payload),
+        wake ? 1 : 0,
+        wake ? 1 : 0,
+        wake?.running ?? 0,
+        wake?.startedAt ?? null,
       );
     put("deadline", "host", "deadline", now + 3_600_000, null);
     put("tick", "host", "tick", now - 1_000, null);
-    put("pi-wake:1", "pi-harness", "wake", now - 1_000, { session: "1" });
+    put(
+      "pi-wake:1",
+      "pi-harness",
+      "wake",
+      now - 1_000,
+      { session: "1" },
+      { running: 0, startedAt: null },
+    );
+    put(
+      "pi-wake:2",
+      "pi-harness",
+      "wake",
+      now - 120_000,
+      { session: "2" },
+      {
+        running: 1,
+        startedAt: now - 120_000,
+      },
+    );
     await state.storage.setAlarm(now + 3_600_000);
   });
 }
@@ -127,9 +156,9 @@ async function restartedTerminal(name: string, kind: "completed" | "cancelled") 
   const fx = await terminalTask(name, kind);
   const events = await allEvents(fx);
   const lastSeq = events[events.length - 1]?.seq ?? 0;
-  await plantLegacyJobs(fx.stub);
   await abortAllDurableObjects();
   fx.stub = env.AGENT_DO.getByName(name);
+  await plantLegacyJobs(fx.stub);
   const pi = await observePi(fx.stub);
   return { fx, pi, lastSeq };
 }
@@ -212,11 +241,16 @@ const ENTRIES: Entry[] = [
   {
     name: "alarm（deadline・tick・Pi の wake）",
     run: async (fx) => {
+      // 走らせる直前に、1.3.0 の時代のジョブが揃っている（空の DO の alarm で素通りしていない）
+      expect(await jobRows(fx.stub)).toEqual([
+        "host:deadline",
+        "pi-harness:pi-wake:1",
+        "pi-harness:pi-wake:2",
+        "host:tick",
+      ]);
       expect(await runDurableObjectAlarm(fx.stub)).toBe(true);
-      // 期限の来たジョブは消え、Pi の wake（持ち主の居ない capability のジョブ）も残らない
-      const rows = await jobRows(fx.stub);
-      expect(rows).not.toContain("host:tick");
-      expect(rows).not.toContain("pi-harness:pi-wake:1");
+      // 自分の deadline・tick は起動時に消し、Pi の wake（持ち主の居ない capability のジョブ）は 0.28.1 の driver が捨てる
+      expect(await jobRows(fx.stub)).toEqual([]);
     },
   },
 ];
@@ -286,6 +320,15 @@ describe("終端の AgentDO は、どの入口からも Pi の Harness を開か
 });
 
 describe("終端を確定するときに、自分の deadline・tick のジョブを消す", () => {
+  /** 持ち主を問わず残っているジョブと、物理の alarm。終端の後は両方とも無い */
+  const leftovers = (stub: Stub) =>
+    runInDurableObject(stub, async (_i, state) => ({
+      jobs: [...state.storage.sql.exec("SELECT capability, id FROM cf_agents_jobs")].map(
+        (r) => `${r.capability}:${r.id}`,
+      ),
+      alarm: await state.storage.getAlarm(),
+    }));
+
   const hostJobs = (stub: Stub) =>
     runInDurableObject(stub, (inst) =>
       (inst as unknown as { lifecycle: { jobs: { list(): { id: string }[] } } }).lifecycle.jobs
@@ -305,7 +348,9 @@ describe("終端を確定するときに、自分の deadline・tick のジョ�
     expect(await hostJobs(fx.stub)).toEqual(["deadline", "tick"]);
     fx.gate.release();
     expect(await waitForTerminal(fx)).toBe("completed");
-    await expect.poll(() => hostJobs(fx.stub), { timeout: 3_000 }).toEqual([]);
+    await expect
+      .poll(() => leftovers(fx.stub), { timeout: 3_000 })
+      .toEqual({ jobs: [], alarm: null });
   });
 
   it("cancel: 実行中の cancel で cancelled を確定したあとは無い", async () => {
@@ -320,7 +365,9 @@ describe("終端を確定するときに、自分の deadline・tick のジョ�
     fx.gate.release();
     await waitForCancelStopped(fx);
     expect(await waitForTerminal(fx)).toBe("cancelled");
-    await expect.poll(() => hostJobs(fx.stub), { timeout: 3_000 }).toEqual([]);
+    await expect
+      .poll(() => leftovers(fx.stub), { timeout: 3_000 })
+      .toEqual({ jobs: [], alarm: null });
   });
 
   it("回答待ち（input_timeout のジョブ）の cancel のあとも無い", async () => {
@@ -330,6 +377,8 @@ describe("終端を確定するときに、自分の deadline・tick のジョ�
     expect(await hostJobs(fx.stub)).toEqual(["deadline", "tick"]);
     expect((await fx.stub.cancel()).stopped).toBe(true);
     expect(await waitForTerminal(fx)).toBe("cancelled");
-    await expect.poll(() => hostJobs(fx.stub), { timeout: 3_000 }).toEqual([]);
+    await expect
+      .poll(() => leftovers(fx.stub), { timeout: 3_000 })
+      .toEqual({ jobs: [], alarm: null });
   });
 });

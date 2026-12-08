@@ -3266,3 +3266,96 @@ describe("continue_task_id の公開（docs/specs/continue-task.md のタスク 
     await client.close();
   });
 });
+
+// ---- 新しいタスクの受付の凍結（TASK_INTAKE_FROZEN。docs/deploy.md の 14）----
+
+const withIntakeFrozen = (flag: unknown): Env =>
+  ({ ...env, TASK_INTAKE_FROZEN: flag }) as unknown as Env;
+
+describe("受付の凍結（TASK_INTAKE_FROZEN）", () => {
+  it('"true" のとき task_start・continue_task_id の task_start・task_review は intake_frozen で断り、予約も GitHub の呼び出しもしない', async () => {
+    const u = await user("alice");
+    const client = await connect(createApiApp(), u.props, withIntakeFrozen("true"));
+    const before = body(await client.callTool({ name: "budget_status", arguments: {} }));
+    const ghBefore = u.gh.calls.length;
+    const calls: [string, Record<string, unknown>][] = [
+      ["task_start", startArgs("frozen")],
+      [
+        "task_start",
+        {
+          continue_task_id: "01JZZZZZZZZZZZZZZZZZZZZZZZ",
+          base_sha: "0123456789abcdef0123456789abcdef01234567",
+          title: "more",
+          instructions: "do it",
+        },
+      ],
+      ["task_review", { repository: "acme/widgets", pull_number: 1, review_model: "x" }],
+      // 入力が不正でも、凍結を先に返す（何も検証・予約しない）
+      ["task_start", {}],
+    ];
+    for (const [name, args] of calls) {
+      const r = await client.callTool({ name, arguments: args });
+      expect(r.isError, name).toBe(true);
+      const b = body(r);
+      expect(b.code, name).toBe("intake_frozen");
+      expect(String(b.message), name).toContain("task_answer");
+      expect(b.retry_after_seconds, name).toBeUndefined();
+    }
+    const after = body(await client.callTool({ name: "budget_status", arguments: {} }));
+    expect(after.reserved_usd).toBe(before.reserved_usd);
+    expect(u.gh.calls.length).toBe(ghBefore);
+    expect((await client.callTool({ name: "task_list", arguments: {} })).isError).toBeFalsy();
+    await client.close();
+  });
+
+  it("凍結中も、実行中のタスクの task_answer・task_steer・task_status・task_result・task_cancel と consult は止めない", async () => {
+    const u = await user("alice");
+    const open = await connect(createApiApp(), u.props);
+    const s = body(await open.callTool({ name: "task_start", arguments: startArgs("running") }));
+    const taskId = String(s.task_id);
+    await open.close();
+    await fakeAgent(taskId).ask("q1", "which db?", ["pg", "mysql"]);
+    await taskStub(taskId).advance();
+
+    const client = await connect(createApiApp(), u.props, withIntakeFrozen("true"));
+    const codeOf = async (name: string, args: Record<string, unknown>) => {
+      const r = await client.callTool({ name, arguments: args });
+      return r.isError ? String(body(r).code) : "ok";
+    };
+    expect(await codeOf("task_status", { task_id: taskId })).toBe("ok");
+    expect(await codeOf("task_answer", { task_id: taskId, question_id: "q1", answer: "pg" })).toBe(
+      "ok",
+    );
+    expect(
+      await codeOf("task_steer", { task_id: taskId, message: "use pnpm", idempotency_key: "s-1" }),
+    ).toBe("ok");
+    expect(await codeOf("task_result", { task_id: taskId })).toBe("not_ready");
+    expect(await codeOf("task_cancel", { task_id: taskId })).toBe("ok");
+    // consult は凍結の対象外（ここでは入力の検証まで進むことだけを見る）
+    expect(await codeOf("consult", { model: "x", messages: [] })).toBe("invalid_input");
+    await client.close();
+  });
+
+  it('未設定・"false"・""・"1"・"yes" は凍結しない（"true" だけが凍結。実環境の既定は "false"）', async () => {
+    for (const flag of [undefined, "false", "", "1", "yes", "FALSE"]) {
+      const u = await user("alice");
+      const client = await connect(createApiApp(), u.props, withIntakeFrozen(flag));
+      const r = await client.callTool({ name: "task_start", arguments: startArgs("t") });
+      expect(r.isError, String(flag)).toBeFalsy();
+      await client.close();
+    }
+    expect((env as unknown as { TASK_INTAKE_FROZEN?: string }).TASK_INTAKE_FROZEN).toBe("false");
+  });
+
+  it("task_start・task_review の説明に intake_frozen と、止めないツールを書く", async () => {
+    const u = await user("alice");
+    const client = await connect(createApiApp(), u.props);
+    const { tools } = await client.listTools();
+    for (const name of ["task_start", "task_review"]) {
+      const d = tools.find((t) => t.name === name)?.description ?? "";
+      expect(d, name).toContain("intake_frozen");
+      expect(d, name).toContain("task_answer");
+    }
+    await client.close();
+  });
+});

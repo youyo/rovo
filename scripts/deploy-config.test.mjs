@@ -129,6 +129,17 @@ describe("回帰: 本番相当の入力から手書き相当の設定が出る",
     assert.match(parseJsonc(o.gateway).vars.AUTO_MODEL_CANDIDATES, /fable/);
     assert.equal(parseJsonc(o.agent).vars.AUTO_MODEL_CANDIDATES, undefined);
   });
+  it("受付の凍結（TASK_INTAKE_FROZEN）は既定 false で、vars.gateway で true にできる。agent / web には無い", () => {
+    assert.equal(parseJsonc(out.gateway).vars.TASK_INTAKE_FROZEN, "false");
+    const cfg = validated({
+      ...productionLike(),
+      vars: { gateway: { TASK_INTAKE_FROZEN: true } },
+    });
+    const o = generateAll(cfg, infra, templates);
+    assert.equal(parseJsonc(o.gateway).vars.TASK_INTAKE_FROZEN, "true");
+    assert.equal(parseJsonc(o.agent).vars.TASK_INTAKE_FROZEN, undefined);
+    assert.equal(parseJsonc(o.web).vars.TASK_INTAKE_FROZEN, undefined);
+  });
   it("生成物に <...> のプレースホルダが残らない（コメント行を除く）", () => {
     for (const n of ["gateway", "agent", "web"]) {
       const bad = out[n]

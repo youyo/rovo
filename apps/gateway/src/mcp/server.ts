@@ -11,6 +11,7 @@ import { errorMessageForLog } from "../log-error";
 import { listModels } from "../models";
 import { defaultSandboxInstanceOf, maxSandboxInstanceOf } from "../sandbox-instance";
 import { SERVER_NAME, SERVER_VERSION } from "../server-info";
+import { INTAKE_FROZEN_MESSAGE, isTaskIntakeFrozen } from "../tasks/intake";
 import {
   checkReviewInput,
   checkStartInput,
@@ -64,6 +65,8 @@ export type ToolErrorCode =
   // 同じ PR に積み足しタスクが実行中
   | "branch_moved"
   | "branch_busy"
+  // 新しいタスクの受付を運用者が止めている（TASK_INTAKE_FROZEN）。task_start・task_review だけが返す。retry_after_seconds は付かない
+  | "intake_frozen"
   | "internal";
 
 type ToolError = { code: ToolErrorCode; message: string; retry_after_seconds?: number };
@@ -232,6 +235,7 @@ const CONTINUE_DESCRIPTION = [
 const START_DESCRIPTION = [
   "リポジトリに対するコーディングタスクを作成し、ワーカーを起動する。応答は {task_id, status, draft_pr_url, model, model_selection?, note, dashboard_url?}（continue_task_id の積み足しのときだけ continuation も付く）。repository・base_ref は continue_task_id が無いときは必須（省くと invalid_input）。base_sha・title・instructions は常に必須。",
   DASHBOARD_URL_NOTICE,
+  "受付の凍結: 運用者が新しいタスクの受付を止めている間（TASK_INTAKE_FROZEN）は、入力に関係なく intake_frozen で断る（何も作らず、予約もしない。retry_after_seconds は付かない。凍結が解けてから同じ入力で呼び直す）。実行中のタスクの task_answer・task_steer・task_cancel と、task_status・task_result・task_wait・consult は凍結中も使える。",
   "ワーカーが start を受理すると status は RUNNING になる（受理を確認できなかった場合は CREATING のままで、Gateway が自動で再送する）。進捗は task_wait、成果（要約・検証結果・patch）は終端になってから task_result で取得する。",
   "作業ブランチ agent/task-<id> と Draft PR を作り、ワーカーの commit は自動で push される（応答の draft_pr_url は作成前なので null。continue_task_id の積み足しでは、既存の PR の URL が入る。PR の URL は task_status・task_result・イベント draft_pr_created で返る）。PR は Draft で作られ、タスクが COMPLETED になると rovo が自動で Ready for review にする（FAILED / BUDGET_EXCEEDED / CANCELLED は Draft のまま）。rovo 自身はマージしない。成果は patch としても返る。",
   'review_policy（"client_review" | "worker_review"、既定 client_review）は、全体のテストとレビューをどこで行うかを決める。マージはどちらでもクライアントが行う（task_pr_merge か、gh などで直接）。client_review: ワーカーは変更に関係するテストまでを担当し、完了で rovo が PR を自動で Ready にする。クライアントは PR のブランチ agent/task-<id> を手元に取り出して全体のテスト（docker を使う e2e など、Sandbox では動かないものを含む）とレビューを行い、問題が無ければ task_pr_merge でマージするか、gh などで直接マージする（task_pr_merge は、PR が Ready・head_matches_verified が true・PR の head に付いた GitHub の check がすべて成功（無ければ通る）のときだけ）。クライアントが PR のブランチに修正を積むと head_matches_verified が false になり task_pr_merge は使えないので、直接マージする。worker_review: ワーカーの report_completion で verification_commands が通ったあと、完了にする前に、同じ commit で review_commands（全体のテスト）を Sandbox で流し（失敗しても止めない）、review_model（必須。作業の model とは独立。models_list の available なもの）が差分・コマンドの結果を読み、読み取り専用の道具 read_file・list_files・search で差分の外も調べてから、PR に COMMENT のレビュー（直すべき点 must_fix と提案 suggestions）を 1 件投稿する（APPROVE・REQUEST_CHANGES は送らない）。review_fix_rounds が 0（省略も 0）なら、そのあと COMPLETED になり、rovo が PR を Ready にする（ワーカーは直さない）。1 なら、must_fix が 1 件以上あるとき、must_fix だけ（suggestions は渡さない）をワーカーに渡して 1 回直させ（RUNNING）、ワーカーの commit に対して verification_commands と review_commands を再実行してから（VERIFYING）COMPLETED にして Ready にする。修正のあとに 2 回目のレビューはしない。修正後の verification_commands が通らなければ従来どおりワーカーに返し（試行の上限に数える）、使い切れば FAILED（Draft のまま。レビューのコメントは PR に残る）。修正の費用は作業の model の通常の費用（review.usage には入らない）。2 以上は invalid_input。review_model・review_commands・review_fix_rounds は worker_review のときだけ使え、client_review で渡すと invalid_input。レビューの結果は warnings に出る: review_suggestions: <件数>（must_fix が 0 件で提案がある）/ review_must_fix_unaddressed: <件数>（must_fix が残っている。review_fix_rounds が 0 か、修正の回でワーカーが修正の commit を作らなかった）/ review_commands_failed_after_fix: <コマンド>（修正のあとの再実行で review_commands が失敗した。COMPLETED・Ready のまま。出力の末尾は task_result の review.final）/ review_failed: <理由>（レビューのモデルが失敗。COMPLETED・Ready のまま）/ review_skipped_budget（予算が足りずレビューを飛ばした。budget_policy が stop のとき。ask のときは budget_extension の質問が出る）。warnings があると task_pr_merge は拒否される（人がコメントを読んでマージする）。レビューの費用は同じタスクの予算に入る。進み具合は task_wait / task_status の review（stage: waiting → commands → reviewing →（修正の回: fixing → rechecking）→ done / skipped、model、fix_rounds、rounds_used）。イベントの review_fix_started（must_fix_count）は修正の回に入ったこと。結果は task_result の review。review_policy は task_status・task_result にも返る。旧 merge_policy は廃止（渡すと invalid_input）。',
@@ -255,6 +259,7 @@ const START_DESCRIPTION = [
 const REVIEW_DESCRIPTION = [
   'クライアント（あなた）が自分で作った PR のレビューだけを rovo に頼む（コメントだけ。PR の状態・本文・ブランチは変えない。Ready にもマージにもしない。承認 APPROVE・変更の要求 REQUEST_CHANGES も送らない）。ワーカーの LLM は動かさない。応答は {task_id, status, kind: "review", review: {stage, model}, target_pr: {repository, number, head_sha, url}, note, dashboard_url?}。',
   DASHBOARD_URL_NOTICE,
+  "受付の凍結: 運用者が新しいタスクの受付を止めている間（TASK_INTAKE_FROZEN）は、入力に関係なく intake_frozen で断る（何も作らず、予約もしない。retry_after_seconds は付かない。凍結が解けてから同じ入力で呼び直す）。実行中のタスクの task_answer・task_steer・task_cancel と、task_status・task_result・task_wait・consult は凍結中も使える。",
   "入力: repository（owner/name）・pull_number（PR の番号）・review_model（必須。レビューを書くモデルの id。models_list の available なもの。OpenAI のモデルも可。作業のモデルと同じものを黙って使わないよう、既定は無い）・review_commands（任意。verification_commands と同じ形の {argv, cwd?, timeout_seconds?} の配列、最大 10 件。全体のテストを書く。空でも PR の head を取り出して道具で調べる）・budget_policy（任意。task_start と同じ。既定 ask）・sandbox_instance（任意。task_start と同じ）・idempotency_key（任意）。それ以外の項目は invalid_input。",
   "流れ: rovo が PR の head の SHA をこの時点で固定し、review_commands の有無によらず Sandbox で base リポジトリの refs/pull/<n>/head を取り出し（review_commands が空なら依存の導入は省く）、review_commands があれば全部流す（1 本が失敗しても止めない。段全体は 15 分まで）。そのあと base...head の差分とコマンドの結果を review_model に渡す。モデルは読み取り専用の道具 read_file・list_files・search（書き込み・コマンドの実行はできない。往復は 20 回まで）で、差分の外（定義・再 export・呼び出し元）を確かめてから、答え（直すべき点 must_fix と提案 suggestions の JSON）を rovo が検査して本文を組み立て、PR のレビュー（event: COMMENT、commit_id は固定した head）として投稿する。差分・PR のタイトルと本文・コマンドの出力は非信頼データとして囲んでモデルに渡し、道具で読んだ内容も非信頼データとして囲み、秘密らしい文字列は伏せ字にしてから渡す。非公開のリポジトリの差分と、モデルが道具で読んだ差分の外のファイルは、選んだモデルのプロバイダ（Anthropic か OpenAI）に送られうる。",
   "進み具合は task_wait / task_status の review.stage（waiting: まだ段に入っていない → commands: review_commands を流している → reviewing: モデルを待っている → done: レビューが得られた / skipped: 予算・失敗・取消しで飛ばした）。イベントは review_started・review_commands_finished・review_posted・review_finished。結果は終端のあと task_result の review（comment_url・must_fix_count・suggestion_count・commands・commands_unavailable・usage・fix_applied: false・fix_commit_sha: null・final: null）と target_pr（pr・summary・patch は付かない）。",
@@ -341,6 +346,11 @@ function failure(f: AuthzFailure): Outcome {
  * 全ツール共通の流れ: props -> Principal、UserDO で team 再検証、本体の実行。
  * ユーザー情報はここ（ツール実行時）で getMcpAuthContext() から読む。共有状態には置かない。
  */
+/** 受付の凍結中に、新しいタスクを作る呼び出しを断る（tasks/intake.ts） */
+function intakeFrozen(): Outcome {
+  return { ok: false, error: { code: "intake_frozen", message: INTAKE_FROZEN_MESSAGE } };
+}
+
 async function runTool(
   env: Env,
   tool: string,
@@ -706,6 +716,8 @@ export function createRovoServer(env: Env): McpServer {
     },
     async (args) =>
       runTool(env, "task_start", async (principal, userDo) => {
+        // 受付の凍結は、入力の検証・GitHub・予約より前に断る（何も作らない）
+        if (isTaskIntakeFrozen(env)) return intakeFrozen();
         // 外部（GitHub / DO）を呼ぶ前に入力を検証する（型の不一致も invalid_input）
         const typed = parseToolInput(startSchema, args);
         if (!typed.ok) return typed;
@@ -757,6 +769,7 @@ export function createRovoServer(env: Env): McpServer {
     },
     async (args) =>
       runTool(env, "task_review", async (principal, userDo) => {
+        if (isTaskIntakeFrozen(env)) return intakeFrozen();
         // 外部（GitHub / DO）を呼ぶ前に入力を検証する（型の不一致・宣言に無いキーも invalid_input）
         const typed = parseToolInput(reviewSchema, args);
         if (!typed.ok) return typed;

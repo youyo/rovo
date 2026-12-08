@@ -30,7 +30,12 @@ import {
  * 開くときに読み書きする）。どちらも 0 なら、Pi は開かれていない。
  */
 
+/** observePi が差し替えた SqlStorage.prototype.exec を戻す（後始末） */
+let restoreSqlExec: (() => void) | undefined;
+
 afterEach(async () => {
+  restoreSqlExec?.();
+  restoreSqlExec = undefined;
   await clearAgentFixtures();
   clearAgentTestOverrides();
   vi.restoreAllMocks();
@@ -38,26 +43,46 @@ afterEach(async () => {
 
 type Stub = Fixture["stub"];
 
-/** Harness.open と、pi_ の表への SQL を数える。呼ぶ前に入れ、新しいインスタンスに対して使う。 */
-async function observePi(stub: Stub): Promise<{ opens: () => number; piSql: () => string[] }> {
+/**
+ * Harness.open と、pi_ の表への SQL を数える。**新しいインスタンスを構築する前**に入れる（構築時に開く回帰も見えるように）。
+ * SQL は、同じ isolate の DO が共有する SqlStorage の prototype の exec を差し替えて見る。prototype は、まだ生きている
+ * インスタンス（`via`。再起動の前の DO）から取る。観測の窓では、対象の DO のほかに動いている DO は無い。
+ */
+async function observePi(via: Stub): Promise<{ opens: () => number; piSql: () => string[] }> {
   const open = vi.spyOn(Harness, "open");
   const seen: string[] = [];
-  await runInDurableObject(stub, (_i, state) => {
-    const sql = state.storage.sql;
-    const exec = sql.exec.bind(sql);
-    Object.defineProperty(sql, "exec", {
+  await runInDurableObject(via, (_i, state) => {
+    const proto = Object.getPrototypeOf(state.storage.sql) as {
+      exec: (query: string, ...bindings: unknown[]) => unknown;
+    };
+    const original = Object.getOwnPropertyDescriptor(proto, "exec");
+    const exec = proto.exec;
+    Object.defineProperty(proto, "exec", {
       configurable: true,
-      value: (query: string, ...bindings: unknown[]) => {
+      writable: true,
+      value(this: unknown, query: string, ...bindings: unknown[]) {
         seen.push(query);
-        return exec(query, ...(bindings as []));
+        return exec.call(this, query, ...bindings);
       },
     });
+    restoreSqlExec = () => {
+      if (original) Object.defineProperty(proto, "exec", original);
+    };
   });
   return {
     opens: () => open.mock.calls.length,
     piSql: () => seen.filter((q) => /\bpi_/.test(q)),
   };
 }
+
+type Kind = "completed" | "cancelled" | "failed" | "budget_exceeded";
+const KINDS: readonly Kind[] = ["completed", "cancelled", "failed", "budget_exceeded"];
+
+/** 終端の種類ごとの spec（start の再送も同じ spec で送る）。予算超過は上限 $1・止める方針 */
+const specFor = (name: string, kind: Kind) =>
+  kind === "budget_exceeded"
+    ? makeSpec(name, { budgetUsd: 1, budgetPolicy: "stop" })
+    : makeSpec(name);
 
 /** cancel を stopped:true になるまで再送する（TaskDO の停止確認と同じ） */
 async function waitForCancelStopped(fx: Fixture): Promise<void> {
@@ -68,12 +93,29 @@ async function waitForCancelStopped(fx: Fixture): Promise<void> {
   }
 }
 
-/** 今の版で終端まで進めたタスク（completed / cancelled）。Pi の表は本物の 1.3.0 が作る。 */
-async function terminalTask(name: string, kind: "completed" | "cancelled"): Promise<Fixture> {
+/** 今の版で終端まで進めたタスク（completed / cancelled / failed / budget_exceeded）。Pi の表は本物の 1.3.0 が作る。 */
+async function terminalTask(name: string, kind: Kind): Promise<Fixture> {
   if (kind === "completed") {
     const fx = newFixture(name, [call("write_note", { text: "x" }), report()]);
-    await fx.stub.start(makeSpec(name));
+    await fx.stub.start(specFor(name, kind));
     expect(await waitForTerminal(fx)).toBe("completed");
+    return fx;
+  }
+  if (kind === "failed") {
+    // report_completion を呼ばずに run が終わる（no_completion_report）
+    const fx = newFixture(name, [call("write_note", { text: "x" }), { text: "報告せずに終える" }]);
+    await fx.stub.start(specFor(name, kind));
+    expect(await waitForTerminal(fx)).toBe("failed");
+    return fx;
+  }
+  if (kind === "budget_exceeded") {
+    // 1 回目の呼び出しで $2（入力 200 万トークン × $1/M）を使い、上限 $1 を超えて次の呼び出しの前に止まる
+    const fx = newFixture(name, [
+      { ...call("write_note", { text: "x" }), usage: { input: 2_000_000 } },
+      report(),
+    ]);
+    await fx.stub.start(specFor(name, kind));
+    expect(await waitForTerminal(fx)).toBe("budget_exceeded");
     return fx;
   }
   // 停止の意図を記録してから gate を外す（先に外すと、cancel が届く前に完了してしまう）
@@ -152,31 +194,31 @@ const jobRows = (stub: Stub) =>
   );
 
 /** 終端の DO を作り、ジョブを戻し、再起動して観測を入れる。入口ごとに新しいインスタンスで最初の 1 回を確かめる。 */
-async function restartedTerminal(name: string, kind: "completed" | "cancelled") {
+async function restartedTerminal(name: string, kind: Kind) {
   const fx = await terminalTask(name, kind);
   const events = await allEvents(fx);
   const lastSeq = events[events.length - 1]?.seq ?? 0;
+  // 観測は再起動の前に入れる。新しいインスタンスの構築（plantLegacyJobs の runInDurableObject）から見る
+  const pi = await observePi(fx.stub);
   await abortAllDurableObjects();
   fx.stub = env.AGENT_DO.getByName(name);
   await plantLegacyJobs(fx.stub);
-  const pi = await observePi(fx.stub);
   return { fx, pi, lastSeq };
 }
 
 type Entry = {
   name: string;
-  run: (fx: Fixture, ctx: { kind: "completed" | "cancelled"; lastSeq: number }) => Promise<void>;
+  run: (fx: Fixture, ctx: { kind: Kind; lastSeq: number }) => Promise<void>;
 };
 
 const ENTRIES: Entry[] = [
   {
     name: "start",
     run: async (fx, { kind }) => {
-      const r = await fx.stub.start(makeSpec(fx.name));
+      const r = await fx.stub.start(specFor(fx.name, kind));
       // 受理済みの再送は今までどおり（cancel 済みは tombstone で cancelled）
-      if (kind === "completed")
-        expect(r).toMatchObject({ status: "accepted", alreadyAccepted: true });
-      else expect(r).toEqual({ status: "cancelled" });
+      if (kind === "cancelled") expect(r).toEqual({ status: "cancelled" });
+      else expect(r).toMatchObject({ status: "accepted", phase: kind, alreadyAccepted: true });
     },
   },
   {
@@ -256,7 +298,7 @@ const ENTRIES: Entry[] = [
 ];
 
 describe("終端の AgentDO は、どの入口からも Pi の Harness を開かない（PR-0.5 の不変条件）", () => {
-  for (const kind of ["completed", "cancelled"] as const) {
+  for (const kind of KINDS) {
     for (const entry of ENTRIES) {
       it(`${kind}: ${entry.name}`, async () => {
         const name = `term-${kind}-${entry.name.replace(/[^a-zA-Z]/g, "")}`;
@@ -277,12 +319,15 @@ describe("終端の AgentDO は、どの入口からも Pi の Harness を開か
       async () => expect(await fx.stub.cancel()).toEqual({ stopped: true, finalSeq: 0 }),
       async () => expect((await fx.stub.getEvents(0, 10)).events).toEqual([]),
     ]) {
+      // 観測は再起動の前に入れ、新しいインスタンスの構築から見る
+      const pi = await observePi(fx.stub);
       await abortAllDurableObjects();
       fx.stub = env.AGENT_DO.getByName(name);
-      const pi = await observePi(fx.stub);
       await touch();
       expect(pi.opens()).toBe(0);
       expect(pi.piSql()).toEqual([]);
+      restoreSqlExec?.();
+      restoreSqlExec = undefined;
       vi.restoreAllMocks();
     }
   });
@@ -296,9 +341,9 @@ describe("終端の AgentDO は、どの入口からも Pi の Harness を開か
     ]);
     await fx.stub.start(makeSpec(name));
     await fx.gate.waitEntered();
+    const pi = await observePi(fx.stub);
     await abortAllDurableObjects();
     fx.stub = env.AGENT_DO.getByName(name);
-    const pi = await observePi(fx.stub);
     expect((await fx.stub.getEvents(0, 1)).phase).toBe("running");
     expect(pi.opens()).toBeGreaterThan(0);
     expect(pi.piSql().length).toBeGreaterThan(0);

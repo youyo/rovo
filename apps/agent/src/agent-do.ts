@@ -771,7 +771,8 @@ export class AgentDO extends DurableObject<Env> {
    * 終端の DO（と start より先に取り消された DO）では、Pi の Harness を Lifecycle に載せない（PR-0.5。ADR-02 の補足 2）。
    * PiHarness は載っていれば Lifecycle の起動（RPC の lifecycle.start()・alarm・fetch のどれでも）で必ず Pi を開き
    * （onStart の _open）、依存を上げた後の Pi は開いた DO の SQLite を戻せない形に移行する。載せなければ、どの入口からも
-   * 開く経路が無い（未登録の capability は lifecycle に触れた時点で例外になり、I/O の前に止まる）。
+   * 開く経路が無い（未登録の capability は lifecycle に触れた時点で例外になり、I/O の前に止まる）。代わりに同じ id の
+   * RetiredPiJobs を載せ、残った Pi の wake のジョブだけを Pi を開かずに消す。
    * store は Lifecycle より先に作られるので、構築時に永続化した phase で決められる。終端からは戻らないので、決めた後に
    * 変わる向きは「載っている DO が実行中に終端になる」だけ（その回は開いたまま。終端の分岐は Harness を呼ばない）。
    */

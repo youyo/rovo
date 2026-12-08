@@ -76,6 +76,9 @@
     // 利用者ごとに同時に実行できるタスクの上限（rovo.config.json の concurrency.maxTasks。1 以上の整数。既定 2）。月額の枠とは別で、両方を満たすときだけ task_start が通る。
     // 上限に達すると concurrency_limit。値は budget_status の concurrency_limit で見える。
     "MAX_CONCURRENT_TASKS": "<MAX_CONCURRENT_TASKS>",
+    // 新しいタスクの受付の凍結（"true" のときだけ。既定 "false"）。止めるときは rovo.config.json の vars.gateway.TASK_INTAKE_FROZEN に "true" を書いて
+    // デプロイし、解くときは消して（か "false" にして）デプロイし直す。task_start・task_review は intake_frozen になり、実行中のタスクへの操作は止めない（docs/deploy.md の 14）。
+    "TASK_INTAKE_FROZEN": "false",
     // 使えるモデル（rovo.config.json の models）。AGENT_MODEL は既定（task_start の model を省略したとき）、AGENT_MODELS はカンマ区切りの選べるモデル
     // （task_start の model と consult の model。models_list に出る）。空なら AGENT_MODEL だけ。agent の同名の var と同じ値にする。
     "AGENT_MODEL": "<AGENT_MODEL>",

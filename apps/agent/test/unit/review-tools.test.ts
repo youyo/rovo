@@ -1,6 +1,7 @@
-import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
+import { int, opt, str } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
+import { openObject } from "../../src/pi/schema";
 import { createReviewToolRunner, REVIEW_TOOL_NAMES } from "../../src/review/tools";
 import { createReadOnlySandboxTools, createSandboxTools } from "../../src/tools";
 import type { ToolContext } from "../../src/tools/types";
@@ -34,9 +35,9 @@ describe("createReviewToolRunner", () => {
     defineTool({
       name,
       description: `fake ${name}`,
-      parameters: Type.Object({
-        path: Type.String(),
-        n: Type.Optional(Type.Integer({ minimum: 1 })),
+      parameters: openObject({
+        path: str(),
+        n: opt(int({ minimum: 1 })),
       }),
       replay: "safe",
       async execute() {
@@ -97,7 +98,7 @@ describe("createReviewToolRunner", () => {
     const boom = defineTool({
       name: "list_files",
       description: "x",
-      parameters: Type.Object({}),
+      parameters: openObject({}),
       replay: "safe",
       async execute() {
         throw new Error(`failed with ${FAKE_TOKEN}`);

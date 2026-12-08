@@ -70,26 +70,29 @@ async function run(model: Model<Api>, payload: unknown, via: "stream" | "streamS
 }
 
 describe("guardProvider の thinking 補正", () => {
+  // pi-ai 1.8.0 のカタログでは sonnet・opus 5.5 の off が null で、Pi は思考オフでも disabled を送らない（model-access.test.ts の
+  // 「思考オフの Anthropic のペイロード」の試験）。THINKING_OFF に載るのは haiku（disabled のまま）だけなので、between_tools への置き換えは起きない
   for (const via of ["stream", "streamSimple"] as const) {
-    it(`Anthropic の thinking: disabled を between_tools にする (${via})`, async () => {
-      const seen = await run(
-        anthropicModel,
-        { model: "claude-sonnet-5-5", messages: [], thinking: { type: "disabled" } },
-        via,
-      );
-      expect(seen.thinking).toEqual({ type: "between_tools" });
-      expect(seen.model).toBe("claude-sonnet-5-5");
+    it(`sonnet・opus は表に無いので、disabled が来ても置き換えない (${via})`, async () => {
+      for (const id of [
+        "claude-sonnet-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-opus-5.5",
+      ]) {
+        const m = { ...anthropicModel, id } as unknown as Model<Api>;
+        const payload = { messages: [], thinking: { type: "disabled" } };
+        expect(await run(m, payload, via), id).toEqual(payload);
+      }
     });
   }
 
-  it("sonnet は rovo の id（接頭辞つき）で来ても置き換える", async () => {
-    const m = { ...anthropicModel, id: "anthropic/claude-sonnet-5-5" } as unknown as Model<Api>;
-    const seen = await run(m, { messages: [], thinking: { type: "disabled" } }, "streamSimple");
-    expect(seen.thinking).toEqual({ type: "between_tools" });
-  });
-
-  it("haiku は between_tools を 400 で拒否するので、disabled のまま送る", async () => {
-    for (const id of ["claude-haiku-5-5", "anthropic/claude-haiku-5-5"]) {
+  it("haiku は between_tools を 400 で拒否するので、disabled のまま送る（Pi の id のドット表記でも）", async () => {
+    for (const id of [
+      "claude-haiku-5-5",
+      "anthropic/claude-haiku-5-5",
+      "anthropic/claude-haiku-5.5",
+    ]) {
       const m = { ...anthropicModel, id } as unknown as Model<Api>;
       const payload = { messages: [], thinking: { type: "disabled" } };
       expect(await run(m, payload, "streamSimple")).toEqual(payload);
@@ -134,7 +137,7 @@ describe("guardProvider の thinking 補正", () => {
     }
   });
 
-  it("呼び出し側の onPayload を先に実行し、その結果にも補正を掛ける", async () => {
+  it("呼び出し側の onPayload を先に実行し、その結果にも補正（出力の上限）を掛ける", async () => {
     let seen: unknown;
     const inner = {
       streamSimple: (
@@ -144,7 +147,7 @@ describe("guardProvider の thinking 補正", () => {
       ) => {
         const out = createAssistantMessageEventStream();
         void (async () => {
-          seen = await o?.onPayload?.({ messages: [], thinking: { type: "disabled" } }, m);
+          seen = await o?.onPayload?.({ messages: [], max_tokens: 5000 }, m);
           out.end(message(m));
         })();
         return out;
@@ -155,7 +158,8 @@ describe("guardProvider の thinking 補正", () => {
       onPayload: (p: unknown) => ({ ...(p as object), extra: 1 }),
     } as never);
     await s.result();
-    expect(seen).toEqual({ messages: [], thinking: { type: "between_tools" }, extra: 1 });
+    // guard の上限（maxTokens: 1）が、呼び出し側の onPayload の結果に掛かる
+    expect(seen).toEqual({ messages: [], max_tokens: 1, extra: 1 });
   });
 });
 
@@ -346,16 +350,16 @@ describe("guardProvider の単価の上書き", () => {
 
   const catalogCost = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
 
-  it("sonnet-5-5 は、カタログの cacheRead 0.2 ではなく公式の 0.1 を上流（= Pi の cost.total の計算）に渡す", async () => {
-    const model = {
-      id: "anthropic/claude-sonnet-5-5",
-      api: "anthropic-messages",
-      provider: "cloudflare",
-      cost: catalogCost,
-    } as unknown as Model<Api>;
-    expect(await seenCost(model)).toEqual({ ...catalogCost, cacheRead: 0.1 });
-    // 呼び出し側のオブジェクトは書き換えない
-    expect(model.cost.cacheRead).toBe(0.2);
+  it("pi-ai 1.8.0 で sonnet-5-5 の cacheRead がカタログで 0.1 に直り、上書きは無い。Pi の id（ドット表記）でも cost はそのまま渡す", async () => {
+    for (const id of ["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"]) {
+      const model = {
+        id,
+        api: "anthropic-messages",
+        provider: "cloudflare",
+        cost: { ...catalogCost, cacheRead: 0.1 },
+      } as unknown as Model<Api>;
+      expect(await seenCost(model), id).toEqual({ ...catalogCost, cacheRead: 0.1 });
+    }
   });
 
   it("上書きの無いモデルの cost はそのまま渡す", async () => {

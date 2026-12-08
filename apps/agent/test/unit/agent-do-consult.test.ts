@@ -330,10 +330,16 @@ describe("AgentDO.consult", () => {
       const r = asOk(await t.stub.consult(t.request));
       expect(t.seen.reasoning[0]).toBe("xhigh");
       expect(r.effort).toBe("xhigh");
-      const off = setup({ effort: "off" });
+      // off を受け付けるモデル（haiku）。sonnet-5-5 は pi-ai 1.6.1 から off を受け付けない（カタログの off が null）
+      const off = setup({ model: "anthropic/claude-haiku-5-5", effort: "off" });
       await off.stub.setScript(off.request.messages[0]?.content ?? "", [{ text: "x" }]);
       asOk(await off.stub.consult(off.request));
       expect(off.seen.reasoning[0]).toBeUndefined();
+      // 受け付けない off はモデルごとの既定（sonnet は high）に戻る
+      const sonnetOff = setup({ effort: "off" });
+      await sonnetOff.stub.setScript(sonnetOff.request.messages[0]?.content ?? "", [{ text: "x" }]);
+      expect(asOk(await sonnetOff.stub.consult(sonnetOff.request)).effort).toBe("high");
+      expect(sonnetOff.seen.reasoning[0]).toBe("high");
     });
 
     it("モデルが受け付けない effort はモデルごとの既定に戻る（gpt-6-sol は minimal 不可 → medium）", async () => {
@@ -350,7 +356,8 @@ describe("AgentDO.consult", () => {
       asOk(await t.stub.consult(t.request));
       expect(t.seen.reasoning[0]).toBe("medium");
 
-      const off = setup({}, "anthropic/claude-sonnet-5-5=off");
+      // off を受け付けるモデル（haiku）で確かめる（sonnet-5-5 は off を受け付けない）
+      const off = setup({ model: "anthropic/claude-haiku-5-5" }, "anthropic/claude-haiku-5-5=off");
       await off.stub.setScript(off.request.messages[0]?.content ?? "", [{ text: "x" }]);
       asOk(await off.stub.consult(off.request));
       expect(off.seen.reasoning[0]).toBeUndefined();

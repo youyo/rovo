@@ -148,7 +148,7 @@ describe("モデルごとの思考レベル（effort。gateway の解釈）", ()
 });
 
 // effort を指定すると、モデルごとの既定（MODEL_EFFORTS）を、そのタスクだけ上書きする。
-// vitest.config.ts: sonnet は全レベル、gpt-6-sol は off / low / medium / high / xhigh / max（minimal は不可）、gpt-oss-120b は low / medium / high だけ
+// vitest.config.ts: sonnet は off 以外の全レベル（haiku は全レベル）、gpt-6-sol は off / low / medium / high / xhigh / max（minimal は不可）、gpt-oss-120b は low / medium / high だけ
 describe("task_start の effort（タスクごとの上書き）", () => {
   const SONNET = "anthropic/claude-sonnet-5-5";
   const HAIKU = "anthropic/claude-haiku-5-5";
@@ -184,13 +184,18 @@ describe("task_start の effort（タスクごとの上書き）", () => {
 
   it("off も指定できる（off を受け付けるモデル）。spec にも off が入る", async () => {
     const p = principal();
-    const r = await start(p, { effort: "off" });
+    // off を受け付けるのは haiku（pi-ai 1.6.1 から sonnet・opus 5.5 のカタログの off は null で、off を受け付けない）
+    const r = await start(p, { model: HAIKU, effort: "off" });
     if (!r.ok) throw new Error("start failed");
     expect((await fakeAgent(r.value.task_id).calls()).specs[0]?.effort).toBe("off");
     expect(await createTaskService(env).status(p, r.value.task_id)).toMatchObject({
       ok: true,
       value: { effort: "off" },
     });
+    // sonnet（既定のモデル）の off は、ほかの対応しないレベルと同じ invalid_input
+    const sonnetOff = await start(principal(), { effort: "off" });
+    expect(sonnetOff).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    if (!sonnetOff.ok) expect(sonnetOff.error.message).toContain(SONNET);
   });
 
   it("未指定は従来どおり MODEL_EFFORTS の値（既定のモデル = high、haiku = 上書きの minimal）。spec にも同じ既定の effort が入る", async () => {

@@ -1,5 +1,4 @@
 import { abortAllDurableObjects, env, runInDurableObject } from "cloudflare:test";
-import { watchEvents } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearAgentTestOverrides } from "../../src/agent/deps";
 import type { UsageDto } from "../../src/agent/types";
@@ -140,10 +139,11 @@ describe("モデルごとの思考レベル（effort）", () => {
     expect(await waitForTerminal(fx)).toBe("completed");
     expect(new Set(fx.modelCalls.reasoning)).toEqual(new Set(["medium"]));
 
+    // off を受け付けるモデル（haiku）で確かめる（sonnet-5-5 は pi-ai 1.6.1 から off を受け付けない）
     const off = newFixture("effort-off", [report()], {
-      modelEfforts: "anthropic/claude-sonnet-5-5=off",
+      modelEfforts: "anthropic/claude-haiku-5-5=off",
     });
-    await off.stub.start(makeSpec("effort-off"));
+    await off.stub.start(makeSpec("effort-off", { model: "anthropic/claude-haiku-5-5" }));
     expect(await waitForTerminal(off)).toBe("completed");
     expect(new Set(off.modelCalls.reasoning)).toEqual(new Set([undefined]));
   });
@@ -1198,11 +1198,15 @@ describe("停止の確定は Pi の abort を無期限には待たない", () =>
     runInDO<boolean>(fx.stub, async (inst) => {
       const pi = await inst.harness.pi();
       const root = await pi.root(BG);
-      const stream = await watchEvents(pi, root.id, BG);
+      // pi-durable 1.5.0 で watchEvents は消えた。会話の view の pi.live（生成の途中経過）を同期の observer で 1 回読む
+      const view = await pi.observeConversation(root.id, { advance() {}, end() {} }, BG);
       try {
-        return stream.snapshot.generation?.message !== undefined;
+        const live = view.value.docs["pi.live"] as
+          | { generation?: { message?: unknown } }
+          | undefined;
+        return live?.generation?.message !== undefined;
       } finally {
-        await stream.stop();
+        view.detach();
       }
     });
 

@@ -2,7 +2,7 @@
  * OpenAI Responses の SSE の補正（AI バインディングと pi-ai の間）。
  *
  * OpenAI は失敗したストリームで、response.failed の直前に error イベント（`{type:"error", error:{type, code}}`。
- * code が入れ子で、トップレベルの code / message は無い）を送る。pi-ai 1.3.0 の processResponsesStream は error
+ * code が入れ子で、トップレベルの code / message は無い）を送る。pi-ai の processResponsesStream（1.3.0・1.8.0 とも） は error
  * イベントのトップレベルの code / message を読んで例外を投げるので、errorMessage は「Error Code undefined: undefined」になり、
  * その後の response.failed（終端のイベントで、error.code を持つ）まで読まない。残高切れ（credit_balance_exhausted /
  * insufficient_quota）の判定は response.failed の error.code で行うので、ここで error イベントを落として response.failed を読ませる。
@@ -87,11 +87,30 @@ export function dropErrorBeforeResponseFailed(
   );
 }
 
-/** AI Gateway の universal endpoint で OpenAI の Responses API を呼ぶ要求か（agents の routeForModel の値） */
-function isOpenAIResponses(input: unknown): boolean {
-  if (typeof input !== "object" || input === null) return false;
-  const { provider, endpoint } = input as { provider?: unknown; endpoint?: unknown };
-  return provider === "openai" && (endpoint === "v1/responses" || endpoint === "responses");
+/**
+ * OpenAI の Responses API を呼ぶ /run の要求か。agents 0.35.0 の createAI は、AI Gateway のカタログのモデルを
+ * env.AI.run(<カタログの id>, input, { gateway, openaiEndpoint, returnRawResponse }) で送り、OpenAI の Responses は
+ * openaiEndpoint が "/v1/responses"（agents の OPENAI_ENDPOINTS.responses）になる
+ */
+function isResponsesRun(options: unknown): boolean {
+  if (typeof options !== "object" || options === null) return false;
+  return (options as { openaiEndpoint?: unknown }).openaiEndpoint === "/v1/responses";
+}
+
+/**
+ * /run のストリームが途中で切れたときの再開の要求か（agents の resumeUrl。binding.fetch で
+ * `https://workers-binding.ai/ai-gateway/gateways/<id>/run/<run id>/resume?from=<n>` を GET する）
+ */
+function isRunResume(input: unknown): boolean {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input instanceof Request
+          ? input.url
+          : "";
+  return /\/ai-gateway\/gateways\/[^/]+\/run\/[^/]+\/resume(\?|$)/.test(url);
 }
 
 function isEventStream(value: unknown): value is Response {
@@ -102,36 +121,36 @@ function isEventStream(value: unknown): value is Response {
   );
 }
 
+/** SSE の応答の本文に dropErrorBeforeResponseFailed を掛ける（ステータスとヘッダー（cf-aig-run-id など）は保つ） */
+function fixed(response: Response): Response {
+  return new Response(dropErrorBeforeResponseFailed(response.body as ReadableStream), response);
+}
+
 /**
- * AI バインディングを包み、gateway(id).run の OpenAI の Responses の SSE だけに dropErrorBeforeResponseFailed を掛ける。
- * それ以外のプロパティ（run・aiGatewayLogId など）は元の binding から、その都度読む（this も元のオブジェクト）。
+ * AI バインディングを包み、OpenAI の Responses の SSE に dropErrorBeforeResponseFailed を掛ける。
+ * - run: openaiEndpoint が /v1/responses の要求の応答（agents 0.35.0 の /run の経路）
+ * - fetch: /run の再開（resume）の応答。切れたところから続きを読むので、response.failed の直前の error が再開の側に来うる。
+ *   落とす条件（直後が error.code 付きの response.failed）は Responses の SSE にしか当てはまらないので、形式を問わず掛ける
+ * それ以外のプロパティ（aiGatewayLogId など）は元の binding から、その都度読む（this も元のオブジェクト）。
  */
 export function withResponsesSseFix(ai: Ai): Ai {
   return new Proxy(ai, {
     get(target, key) {
       const value = Reflect.get(target, key, target);
-      if (key === "gateway" && typeof value === "function") {
-        return (id: string) => wrapGateway(value.call(target, id));
-      }
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-}
-
-function wrapGateway<G extends object>(gateway: G): G {
-  return new Proxy(gateway, {
-    get(target, key) {
-      const value = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
-      if (key !== "run") return value.bind(target);
-      return async (input: unknown, ...rest: unknown[]) => {
-        const response: unknown = await value.call(target, input, ...rest);
-        if (!isOpenAIResponses(input) || !isEventStream(response)) return response;
-        return new Response(
-          dropErrorBeforeResponseFailed(response.body as ReadableStream),
-          response,
-        );
-      };
+      if (key === "run") {
+        return async (model: unknown, input: unknown, options?: unknown, ...rest: unknown[]) => {
+          const response: unknown = await value.call(target, model, input, options, ...rest);
+          return isResponsesRun(options) && isEventStream(response) ? fixed(response) : response;
+        };
+      }
+      if (key === "fetch") {
+        return async (input: unknown, ...rest: unknown[]) => {
+          const response: unknown = await value.call(target, input, ...rest);
+          return isRunResume(input) && isEventStream(response) ? fixed(response) : response;
+        };
+      }
+      return value.bind(target);
     },
   });
 }

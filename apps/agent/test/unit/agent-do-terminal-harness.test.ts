@@ -291,7 +291,8 @@ const ENTRIES: Entry[] = [
         "host:tick",
       ]);
       expect(await runDurableObjectAlarm(fx.stub)).toBe(true);
-      // 自分の deadline・tick は起動時に消し、Pi の wake（持ち主の居ない capability のジョブ）は 0.28.1 の driver が捨てる
+      // 自分の deadline・tick は起動時に消し、Pi の wake は Harness の代わりに載せた受け口（RetiredPiJobs）が Pi を開かずに消す
+      // （agents 0.35.0 の driver は持ち主の居ないジョブを捨てずに残し、alarm で見直し続けるため）
       expect(await jobRows(fx.stub)).toEqual([]);
     },
   },

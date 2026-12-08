@@ -11,7 +11,7 @@
   },
   "scripts": {},
   "dependencies": {
-    "@earendil-works/pi-ai": "1.3.0"
+    "@earendil-works/pi-ai": "1.8.0"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

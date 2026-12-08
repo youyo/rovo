@@ -7,9 +7,9 @@ import {
   type Model,
   type Provider,
   type ThinkingLevel,
-  type TSchema,
 } from "@earendil-works/pi-ai";
 import { createRegistry, Harness, type ToolRegistration } from "@earendil-works/pi-durable";
+import type { Schema } from "@earendil-works/pi-schema";
 import { type AuditFields, hostOfUrl, normalizeStructuredEvent } from "@rovo/audit";
 import {
   type Effort,
@@ -23,7 +23,7 @@ import {
   supportedEfforts,
 } from "@rovo/models";
 import { PiHarness } from "agents/harness/pi";
-import { Lifecycle, type LifecycleJobContext } from "agents/lifecycle";
+import { Lifecycle, LifecycleCapability, type LifecycleJobContext } from "agents/lifecycle";
 import {
   agentModels,
   aiGatewayRejection,
@@ -178,7 +178,7 @@ function consultTools(raw: unknown): StepToolDef[] | undefined | null {
     }
     const parameters = parseJsonObject(parametersJson);
     if (parameters === undefined) return null;
-    out.push({ name, description, parameters: parameters as TSchema });
+    out.push({ name, description, parameters: parameters as Schema });
   }
   return out;
 }
@@ -322,6 +322,20 @@ const usd = (n: number): string => `$${n.toFixed(2)}`;
 /** 0 以上の有限の数だけ通す（壊れた値は 0） */
 const finiteCount = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+
+/**
+ * 終端の DO で、Pi の Harness（capability id "pi-harness"）の代わりに載せる受け口（PR-0.5 の不変条件を agents 0.35.0 で保つ）。
+ * 終端より前の Pi の wake のジョブ（持ち主は pi-harness）が残っていることがある。agents 0.28.1 は持ち主の居ないジョブを捨てたが、
+ * 0.35.0 は残して 1 分〜1 時間ごとに見直し続ける（DO が alarm で起き続ける）。Pi は開かずに、届いたジョブを何もせず完了させて消す。
+ */
+class RetiredPiJobs extends LifecycleCapability {
+  constructor() {
+    super("pi-harness");
+  }
+  onJob(): undefined {
+    return undefined;
+  }
+}
 
 const WORKSPACE_ROOT = "/workspace";
 const MAX_DEADLINE_MS = 2 * 60 * 60 * 1000;
@@ -703,7 +717,7 @@ export class AgentDO extends DurableObject<Env> {
   private credentialChain: Promise<unknown> = Promise.resolve();
 
   private readonly harness = new PiHarness({
-    harness: async ({ storage, context }) => {
+    harness: async ({ storage, context, instrument }) => {
       const models = createModels();
       const { provider } = this.modelAccess();
       models.setProvider(
@@ -729,9 +743,11 @@ export class AgentDO extends DurableObject<Env> {
       ) as ToolRegistration[];
       registry.install(createAgentExtension(sandboxTools, this.piHooks()));
       const agent = this;
+      // instrument が onWake を足す（Pi が次に動く時刻を PiHarness が DO の alarm に張る。渡さないと Pi のタイマーが DO を
+      // メモリに留める）。Harness の時計は Date.now() のまま（now は渡さない。PiHarness が Date.now() で wake を読むため）
       return Harness.open(
         storage,
-        {
+        instrument({
           models,
           registry,
           settings: {
@@ -744,7 +760,7 @@ export class AgentDO extends DurableObject<Env> {
               return agent.lastModelQuotaExhausted() ? { enabled: false } : {};
             },
           },
-        },
+        }),
         context,
       );
     },
@@ -762,7 +778,7 @@ export class AgentDO extends DurableObject<Env> {
   private readonly piRetired = this.harnessRetired();
 
   readonly lifecycle = this.piRetired
-    ? Lifecycle.install(this)
+    ? Lifecycle.install(this).use(new RetiredPiJobs())
     : Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -3937,7 +3953,7 @@ export class AgentDO extends DurableObject<Env> {
                 tools: tools.map((t: ReviewToolDef) => ({
                   name: t.name,
                   description: t.description,
-                  parameters: t.parameters as TSchema,
+                  parameters: t.parameters as Schema,
                 })),
               }
             : {}),

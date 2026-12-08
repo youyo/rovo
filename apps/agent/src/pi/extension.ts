@@ -11,11 +11,26 @@ import {
 import { arr, bool, int, opt, str } from "@earendil-works/pi-schema";
 import { openObject } from "./schema";
 
-/** Harness が、ツールを実行せずに書いた結果の診断コード（pi-durable 1.5.0 の afterTool の変更点） */
-const NOT_EXECUTED_CODES = new Set(["blocked", "tool_unavailable", "invalid_arguments"]);
+/**
+ * Harness が自分で書いた結果の診断コード（pi-durable の tool.js の harnessError）。1.5.0 から afterTool はこれらの結果でも
+ * 呼ばれるが、1.3.0 では呼ばれなかった。拒否・解決できない・不正な引数・開始前の abort・開始前に捨てられた呼び出しは
+ * beforeTool（tool_start）を通っていないこともある
+ */
+const HARNESS_WRITTEN_CODES = new Set([
+  "blocked",
+  "tool_unavailable",
+  "invalid_arguments",
+  "aborted",
+  "interrupted",
+  "abandoned",
+  "restart_limit",
+]);
 
-function notExecuted(diagnostics: readonly { code?: string }[] | undefined): boolean {
-  return (diagnostics ?? []).some((d) => d.code !== undefined && NOT_EXECUTED_CODES.has(d.code));
+/** afterTool に来た結果が、Harness が書いたもの（ツールの実行の結果ではない）か */
+export function harnessWrittenResult(
+  diagnostics: readonly { code?: string }[] | undefined,
+): boolean {
+  return (diagnostics ?? []).some((d) => d.code !== undefined && HARNESS_WRITTEN_CODES.has(d.code));
 }
 
 /** AgentDO が Pi に差し込む振る舞い。Pi の型はこのファイルに閉じ込める。 */
@@ -287,9 +302,9 @@ export function createAgentExtension(
           return reason === undefined ? undefined : { block: reason };
         },
         afterTool: async (call, result) => {
-          // pi-durable 1.5.0 から afterTool は、実行しなかった呼び出し（beforeTool の拒否・解決できないツール・不正な引数）の
-          // Harness が書いたエラーの結果でも呼ばれる。これらは tool_start を出していない（実行していない）ので、tool_end も出さない
-          if (notExecuted(result.diagnostics)) return undefined;
+          // pi-durable 1.5.0 から afterTool は、Harness が書いたエラーの結果（拒否・解決できない・不正な引数・abort・再起動で
+          // 切れた呼び出し）でも呼ばれる。1.3.0 と同じく、これらでは tool_end を出さない（tool_start と対にならないことがある）
+          if (harnessWrittenResult(result.diagnostics)) return undefined;
           await hooks.afterTool(call, {
             isError: result.isError === true,
             text: textOf(result.output),

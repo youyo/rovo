@@ -1136,7 +1136,6 @@ export class AgentDO extends DurableObject<Env> {
     return this.store.phase() === "input_required" && this.now() >= this.inputTimeoutAt();
   }
 
-  /** tombstone・停止の意図・終端のいずれか。以後は新しい入力（回答・steer）を Pi に渡さない。 */
   /**
    * Pi を二度と動かさない DO か: 終端（完了・失敗・取消し・予算超過）か、start より先に cancel された（tombstone だけで
    * fingerprint が無い。以後の start は cancelled を返すので、Pi を使うことが無い）。
@@ -1159,6 +1158,7 @@ export class AgentDO extends DurableObject<Env> {
     }
   }
 
+  /** tombstone・停止の意図・終端のいずれか。以後は新しい入力（回答・steer）を Pi に渡さない。 */
   private refused(): boolean {
     return (
       this.store.meta("tombstone") === true ||

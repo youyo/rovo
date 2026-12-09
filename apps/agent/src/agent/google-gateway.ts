@@ -228,7 +228,7 @@ type GoogleStreamOptions = StreamOptions & {
 };
 
 /** Gemini の stream / streamSimple（AI.gateway(id).run の google-ai-studio に送る）。 */
-export function createGoogleStreams(env: { AI: Ai; AI_GATEWAY_ID?: string }): {
+function createGoogleStreams(env: { AI: Ai; AI_GATEWAY_ID?: string }): {
   stream: (
     model: Model<Api>,
     context: TranscriptContext,

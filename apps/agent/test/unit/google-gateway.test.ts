@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { googleGatewayFetch } from "../../src/agent/google-gateway";
 import { createModelAccess, sessionModelRef } from "../../src/agent/model-access";
 import { runModelStep } from "../../src/model-step";
+import { applyConsultCacheControl } from "../../src/pi/consult-cache";
 import { guardProvider, isRequestRejection, upstreamStatus } from "../../src/pi/guard-provider";
 import { openObject } from "../../src/pi/schema";
 
@@ -409,6 +410,9 @@ describe("consult・レビューの経路（runModelStep）でも Gemini は gua
       maxTokens: 300,
       metadata: { userId: "u1", consultId: "c1", caller: "consult" },
       reasoning: "low" as const,
+      // 本番の consult と同じ onPayload（Anthropic 用のキャッシュの印。Gemini の body には何も足さない）
+      onPayload: (payload: unknown, m: Parameters<typeof applyConsultCacheControl>[0]) =>
+        applyConsultCacheControl(m, payload, { lastMessage: true }),
       now: 1,
     };
     const first = await runModelStep({
@@ -447,6 +451,13 @@ describe("consult・レビューの経路（runModelStep）でも Gemini は gua
       ],
     });
     expect(second.kind).toBe("ok");
+    for (const c of calls) {
+      const body = JSON.stringify(c.data.query);
+      expect(body).not.toContain("cache_control");
+      expect(c.data.query).toHaveProperty("contents");
+      expect(c.data.query).not.toHaveProperty("model");
+      expect(c.data.query).not.toHaveProperty("messages");
+    }
     const call1 = calls[1];
     if (!call1) throw new Error("no second call");
     const contents = (

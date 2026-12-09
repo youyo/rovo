@@ -929,7 +929,7 @@ describe("単価の上書き（カタログの誤りの補正）", () => {
 
 /**
  * native（google-ai-studio）で tools の往復（thought_signature を返す）を実機で確かめたモデルだけ true。
- * 2026-12-09 に 3 つとも確かめた（rovo の層 + guardProvider 越しに thinking → tool call → tool result → 最終応答）
+ * 2026-12-09 に 3 つとも確かめた（rovo の層 + guardProvider 越しに tool call（署名つき）→ tool result → 最終応答。carbon は思考のトークンが 0 だった）
  */
 const GEMINI_TOOL_CALLING: Readonly<Record<string, boolean>> = {
   "google/gemini-4-carbon": true,

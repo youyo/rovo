@@ -244,7 +244,7 @@ const TOOL_CALLING_APIS: ReadonlySet<ModelApi> = new Set([
 /**
  * Gemini で道具の呼び出しを渡せるモデル（rovo の id）。native（google-ai-studio）で tools の往復（thinking → tool call →
  * tool result → 最終応答。thought_signature を返す）を実機で確かめたものだけ載せる（決裁 04）。載っていなければ false。
- * 2026-12-09 に 3 つとも、rovo の層（apps/agent の google-gateway.ts）と guardProvider 越しに確かめた
+ * 2026-12-09 に 3 つとも、rovo の層（apps/agent の google-gateway.ts）と guardProvider 越しに tools の往復（署名つき）を確かめた（carbon はこの呼び出しでは思考のトークンが 0）
  */
 const GOOGLE_TOOL_CALLING: ReadonlySet<string> = new Set<string>([
   "google/gemini-4-carbon",

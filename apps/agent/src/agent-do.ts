@@ -3929,6 +3929,8 @@ export class AgentDO extends DurableObject<Env> {
    * 費用は実費（単価表とプロバイダーの報告の大きい方）、実費が分からない失敗・時間切れは見積額（estimated）で review_usage に積む。
    */
   private reviewModelCaller(spec: StoredSpec, rovoModel: string): ModelCaller {
+    /** 前の応答の content をそのまま戻すか（Gemini の thought_signature） */
+    const keepContent = providerOf(rovoModel) === "google";
     return {
       call: async ({ system, messages, tools }) => {
         const env = this.env as AgentEnv;
@@ -3982,6 +3984,8 @@ export class AgentDO extends DurableObject<Env> {
                       })),
                     }
                   : {}),
+                // 前の応答の content（Gemini の署名つきの tool call）。古い形の会話には無く、そのときは組み直す
+                ...(keepContent && m.content ? { content: m.content } : {}),
               },
             ];
           }),
@@ -4033,6 +4037,9 @@ export class AgentDO extends DurableObject<Env> {
           text: step.text,
           truncated: step.truncated,
           ...(step.toolCalls.length > 0 ? { toolCalls: step.toolCalls } : {}),
+          // Gemini は tool call の thought_signature を次の往復で返す必要があるので、content をそのまま持ち回る。
+          // Anthropic・OpenAI は今までどおり text と toolCalls から組み直す（振る舞いを変えない）
+          ...(keepContent && step.toolCalls.length > 0 ? { content: step.content } : {}),
         };
       },
     };

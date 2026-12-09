@@ -32,12 +32,21 @@ function failedSse(code: string, message: string): Response {
   ]);
 }
 
-/** 偽の AI バインディング。Workers AI は run、ベンダーのモデル（AI Gateway の universal）は gateway(id).run を通る */
+/**
+ * 偽の AI バインディング。agents 0.35.0 の createAI は、Workers AI も AI Gateway のカタログのモデル（Anthropic・OpenAI）も
+ * env.AI.run(<カタログの id>, input, { gateway, openaiEndpoint, returnRawResponse }) を通る（/run）。
+ * 0.28.1 の経路（gateway(id).run の universal endpoint）は使われないので、呼ばれたら記録して分かるようにする
+ */
 function fakeAI(response: () => Response) {
-  const calls: { kind: "run" | "gateway"; input: unknown }[] = [];
+  const calls: {
+    kind: "run" | "gateway";
+    model?: string;
+    input: unknown;
+    options?: Record<string, unknown>;
+  }[] = [];
   const binding = {
-    run: async (_model: string, input: unknown) => {
-      calls.push({ kind: "run", input });
+    run: async (model: string, input: unknown, options?: Record<string, unknown>) => {
+      calls.push({ kind: "run", model, input, ...(options ? { options } : {}) });
       return response();
     },
     gateway: (_id: string) => ({
@@ -73,7 +82,16 @@ describe("response.failed の形（createAI の経路）", () => {
       failedSse("insufficient_quota", "You exceeded your current quota."),
     );
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.kind).toBe("gateway");
+    // /run の経路: カタログの id と、OpenAI の Responses の形式（openaiEndpoint）で AI Gateway に送る
+    expect(calls[0]).toMatchObject({
+      kind: "run",
+      model: "openai/gpt-6-sol",
+      options: {
+        gateway: { id: "gw-1" },
+        openaiEndpoint: "/v1/responses",
+        returnRawResponse: true,
+      },
+    });
     expect(message.stopReason).toBe("error");
     expect(message.api).toBe("openai-responses");
     expect(upstreamStatus(message)).toBeUndefined();
@@ -199,6 +217,11 @@ describe("本番の形の残高切れ（実物の SSE。error イベントの後
   it("createAI の経路で作ったメッセージは残高切れと判定する", async () => {
     const { message, calls } = await callOpenAI(realCreditExhaustedSse);
     expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      kind: "run",
+      model: "openai/gpt-6-sol",
+      options: { openaiEndpoint: "/v1/responses" },
+    });
     expect(message.stopReason).toBe("error");
     expect(message.api).toBe("openai-responses");
     expect(upstreamStatus(message)).toBeUndefined();
@@ -288,5 +311,162 @@ describe("runModelStep（consult とレビューの 1 歩）: 残高切れ", () 
       now: 1,
     });
     expect(step).toMatchObject({ kind: "error", quotaExhausted: false });
+  });
+});
+
+describe("/run のストリームが途中で切れて再開したとき（agents 0.35.0 の resume）", () => {
+  it("error イベントの直後で切れ、再開（binding.fetch の resume）で error → response.failed が来ても残高切れと判定する", async () => {
+    const events = realCreditExhausted.streamed_data as { type: string }[];
+    const enc = new TextEncoder();
+    const blockOf = (e: unknown) =>
+      enc.encode(`event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const fetched: string[] = [];
+    let sent = 0;
+    const binding = {
+      run: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            // response.created・response.in_progress・error を 1 つずつ送ったところで接続が切れる
+            // （start で error すると、読まれる前のチャンクも捨てられるので pull で 1 つずつ渡す）
+            pull(controller) {
+              const next = events.slice(0, 3)[sent++];
+              if (next === undefined) controller.error(new Error("connection dropped"));
+              else controller.enqueue(blockOf(next));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream", "cf-aig-run-id": "run-1" } },
+        ),
+      fetch: async (url: string) => {
+        fetched.push(url);
+        // 渡し終えたイベントの数（保留した error は渡していない）から続きを返す
+        const from = Number(new URL(url).searchParams.get("from"));
+        const rest = events.slice(from);
+        return new Response(new Blob(rest.map(blockOf)).stream(), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+      aiGatewayLogId: null,
+    };
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    const message = await access.provider
+      .streamSimple(access.model(OPENAI), context(), { maxTokens: 100 })
+      .result();
+    expect(fetched).toEqual([
+      "https://workers-binding.ai/ai-gateway/gateways/gw-1/run/run-1/resume?from=2",
+    ]);
+    expect(message.errorMessage).toBe("credit_balance_exhausted: no message");
+    expect(isProviderQuotaExhausted(message)).toBe(true);
+  });
+});
+
+// G3（ADR-02 の PR-1）: OpenAI の成功の経路を、偽の binding の成功の SSE で確かめる（本番は呼ばない）。
+// 思考（reasoning のアイテム）→ 道具の呼び出し → usage（キャッシュ込み）→ 費用が、/run の経路で今までどおりの形になる
+describe("OpenAI の成功の経路（/run。偽の binding の成功の SSE）", () => {
+  const usage = {
+    input_tokens: 1_000,
+    input_tokens_details: { cached_tokens: 400 },
+    output_tokens: 50,
+    output_tokens_details: { reasoning_tokens: 20 },
+    total_tokens: 1_050,
+  };
+  const args = '{"summary":"done"}';
+  const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "ENC-1" };
+  const call = {
+    type: "function_call",
+    id: "fc_1",
+    call_id: "call_1",
+    name: "report_completion",
+    arguments: args,
+    status: "completed",
+  };
+  const successSse = () =>
+    sse([
+      { type: "response.created", response: { id: "resp_ok", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item: { ...reasoning } },
+      { type: "response.output_item.done", output_index: 0, item: reasoning },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { ...call, arguments: "", status: "in_progress" },
+      },
+      {
+        type: "response.function_call_arguments.delta",
+        item_id: "fc_1",
+        output_index: 1,
+        delta: args,
+      },
+      {
+        type: "response.function_call_arguments.done",
+        item_id: "fc_1",
+        output_index: 1,
+        arguments: args,
+      },
+      { type: "response.output_item.done", output_index: 1, item: call },
+      {
+        type: "response.completed",
+        response: { id: "resp_ok", status: "completed", usage },
+      },
+    ]);
+
+  it("思考の署名・道具の呼び出し・usage・費用（カタログの単価）が今までどおりの形で返り、残高切れではない", async () => {
+    const { binding, calls } = fakeAI(successSse);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    let seen: AssistantMessage | undefined;
+    const provider = guardProvider(
+      access.provider,
+      async () => ({ maxTokens: 500, metadata: {} }),
+      {
+        onResult: (m) => {
+          seen = m;
+        },
+      },
+    );
+    const message = await provider
+      .streamSimple(access.model(OPENAI), context(), { maxTokens: 500 })
+      .result();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      kind: "run",
+      model: OPENAI,
+      options: { gateway: { id: "gw-1" }, openaiEndpoint: "/v1/responses" },
+    });
+    expect(message.stopReason).toBe("toolUse");
+    expect(message.errorMessage).toBeUndefined();
+    const thinking = message.content.find((c) => c.type === "thinking");
+    expect(
+      JSON.parse((thinking as { thinkingSignature?: string }).thinkingSignature ?? "{}"),
+    ).toMatchObject({ type: "reasoning", encrypted_content: "ENC-1" });
+    expect(message.content.find((c) => c.type === "toolCall")).toMatchObject({
+      name: "report_completion",
+      arguments: { summary: "done" },
+    });
+    expect(message.usage).toMatchObject({ input: 600, cacheRead: 400, output: 50, cacheWrite: 0 });
+    const price = modelInfo(OPENAI)?.price;
+    if (!price) throw new Error("no price");
+    // Pi の cost.total（タスクの費用の出どころ）が、rovo の単価表での計算と一致する（gpt-6-sol: 2 / 10 / cacheRead 0.2）
+    expect(message.usage.cost.total).toBeCloseTo((600 * 2 + 400 * 0.2 + 50 * 10) / 1e6, 12);
+    expect(isProviderQuotaExhausted(message)).toBe(false);
+    await expect.poll(() => seen?.stopReason).toBe("toolUse");
+  });
+
+  it("runModelStep（consult の経路）でも成功し、費用を返す", async () => {
+    const { binding } = fakeAI(successSse);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    const price = modelInfo(OPENAI)?.price;
+    if (!price) throw new Error("no price");
+    const step = await runModelStep({
+      provider: guardProvider(access.provider, async () => ({ maxTokens: 500, metadata: {} })),
+      model: access.model(OPENAI),
+      price,
+      messages: [{ role: "user", content: "question" }],
+      maxTokens: 500,
+      metadata: {},
+      now: 1,
+    });
+    expect(step).toMatchObject({ kind: "ok" });
+    expect((step as { costUsd?: number }).costUsd).toBeCloseTo(
+      (600 * 2 + 400 * 0.2 + 50 * 10) / 1e6,
+      12,
+    );
   });
 });

@@ -26,6 +26,7 @@ import {
   resolveEfforts,
   resolveMaxSandboxInstance,
   resolveSandboxInstance,
+  rovoModelIdOf,
   SANDBOX_INSTANCES,
   SANDBOX_PROMOTION_REASONS,
   SANDBOX_PROMOTION_TRIGGERS,
@@ -35,11 +36,12 @@ import {
   selectableSandboxInstancesUpTo,
   supportedEfforts,
   supportsToolCalling,
+  THINKING_OFF,
   thinkingOffFor,
 } from "../src";
 
 describe("許可リストとカタログ", () => {
-  it("許可リストは仕様どおりの 14 件（Anthropic 4 + OpenAI 4 + Workers AI の無料プラン 6）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
+  it("許可リストは仕様どおりの 13 件（Anthropic 4 + OpenAI 4 + Workers AI の無料プラン 5）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
     expect(Object.keys(MODEL_CATALOG_IDS).sort()).toEqual(
       [
         "anthropic/claude-fable-5-1",
@@ -51,7 +53,6 @@ describe("許可リストとカタログ", () => {
         "openai/gpt-6-sol",
         "openai/gpt-6.1-sol",
         "workers-ai/@cf/google/gemma-4-26b-a4b-it",
-        "workers-ai/@cf/nvidia/nemotron-3-120b-a12b",
         "workers-ai/@cf/openai/gpt-oss-120b",
         "workers-ai/@cf/openai/gpt-oss-20b",
         "workers-ai/@cf/qwen/qwen3.8-27b",
@@ -100,6 +101,15 @@ describe("許可リストとカタログ", () => {
     expect(supportsToolCalling("__proto__")).toBe(false);
   });
 
+  it("nemotron-3-120b は pi-ai 1.7.0 でカタログから消えたので、許可リスト・既定の順序・思考レベルの初期値に無い", () => {
+    const nemotron = "workers-ai/@cf/nvidia/nemotron-3-120b-a12b";
+    expect(Object.hasOwn(CLOUDFLARE_AI_GATEWAY_MODELS, nemotron)).toBe(false);
+    expect(ALLOWED_MODEL_IDS).not.toContain(nemotron);
+    expect(DEFAULT_MODEL_ORDER).not.toContain(nemotron);
+    expect(Object.hasOwn(EFFORTS, nemotron)).toBe(false);
+    expect(parseAgentModels(nemotron, DEFAULT_MODEL).ignored).toEqual([nemotron]);
+  });
+
   it("許可リストに無い id は undefined（カタログにあっても使えない）", () => {
     expect(modelInfo("anthropic/claude-opus-5")).toBeUndefined();
     expect(modelInfo("anthropic/unknown")).toBeUndefined();
@@ -107,7 +117,7 @@ describe("許可リストとカタログ", () => {
     expect(modelInfo("__proto__")).toBeUndefined();
   });
 
-  it("単価は公式の価格ページの値（sonnet 2/10/0.1/2.5。cache read は上書き表で 0.1）", () => {
+  it("単価は公式の価格ページの値（sonnet 2/10/0.1/2.5。cache read はカタログの値が 0.1 に直った）", () => {
     expect(modelInfo("anthropic/claude-sonnet-5-5")?.price).toMatchObject({
       inputPerMTok: 2,
       outputPerMTok: 10,
@@ -127,6 +137,33 @@ describe("許可リストとカタログ", () => {
         cacheWritePerMTok: 0.625,
       },
     ]);
+  });
+
+  it("OpenAI の上位 tier（272k 超）もキャッシュの単価まで持ち、費用は tier の単価で全体に掛かる（gpt-6.1-sol）", () => {
+    const price = modelInfo("openai/gpt-6.1-sol")?.price;
+    if (!price) throw new Error("gpt-6.1-sol missing");
+    expect(price).toMatchObject({
+      inputPerMTok: 2,
+      outputPerMTok: 10,
+      cacheReadPerMTok: 0.1,
+      cacheWritePerMTok: 2.5,
+    });
+    expect(price.tiers).toEqual([
+      {
+        inputTokensAbove: 272_000,
+        inputPerMTok: 4,
+        outputPerMTok: 15,
+        cacheReadPerMTok: 0.2,
+        cacheWritePerMTok: 5,
+      },
+    ]);
+    // 入力側の合計 272k ちょうどは基本の単価、超えたら上位の単価（cacheRead も 0.2 になる）
+    expect(
+      computeCostUsd(price, { input: 172_000, output: 0, cacheRead: 100_000, cacheWrite: 0 }),
+    ).toBeCloseTo((172_000 * 2 + 100_000 * 0.1) / 1e6, 12);
+    expect(
+      computeCostUsd(price, { input: 172_001, output: 1_000, cacheRead: 100_000, cacheWrite: 0 }),
+    ).toBeCloseTo((172_001 * 4 + 1_000 * 15 + 100_000 * 0.2) / 1e6, 12);
   });
 });
 
@@ -204,14 +241,28 @@ describe("parseAgentModels（AGENT_MODELS の解釈）", () => {
 });
 
 describe("thinkingOffFor（思考をオフにするときの値）", () => {
-  it("sonnet は between_tools、haiku と opus は disabled（本番で確認済み 2026-10-20）", () => {
-    expect(thinkingOffFor("anthropic/claude-sonnet-5-5")).toBe("between_tools");
+  it("haiku は disabled（本番で確認済み 2026-10-20）。sonnet・opus はカタログの off が null で Pi が disabled を送らないので表に無い", () => {
     expect(thinkingOffFor("anthropic/claude-haiku-5-5")).toBe("disabled");
-    expect(thinkingOffFor("anthropic/claude-opus-5-5")).toBe("disabled");
+    expect(thinkingOffFor("anthropic/claude-sonnet-5-5")).toBeUndefined();
+    expect(thinkingOffFor("anthropic/claude-opus-5-5")).toBeUndefined();
   });
-  it("カタログの id（プロバイダー接頭辞なし）でも引ける", () => {
-    expect(thinkingOffFor("claude-sonnet-5-5")).toBe("between_tools");
+  it("カタログの id（プロバイダー接頭辞なし）・Pi の id（agents 0.35 のドット表記）でも引ける", () => {
     expect(thinkingOffFor("claude-haiku-5-5")).toBe("disabled");
+    expect(thinkingOffFor("anthropic/claude-haiku-5.5")).toBe("disabled");
+  });
+  it("THINKING_OFF とカタログの off: null の整合: 表に載るのは、Pi が disabled を送る（off が null でない）思考のある Anthropic のモデルすべて", () => {
+    const catalog = CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<
+      string,
+      { reasoning?: boolean; thinkingLevelMap?: Record<string, string | null> }
+    >;
+    const reachable = ALLOWED_MODEL_IDS.filter((id) => {
+      if (providerOf(id) !== "anthropic") return false;
+      const entry = catalog[MODEL_CATALOG_IDS[id] as string];
+      return entry?.reasoning === true && entry.thinkingLevelMap?.off !== null;
+    }).sort();
+    // off が null に戻らなくなった（Pi が disabled を送り始めた）モデルは、本番で受け付ける値を確かめて表に足す
+    expect(Object.keys(THINKING_OFF).sort()).toEqual(reachable);
+    expect(reachable).toEqual(["anthropic/claude-haiku-5-5"]);
   });
   it("fable・OpenAI・表に無いモデルは undefined（置き換えない）", () => {
     expect(thinkingOffFor("anthropic/claude-fable-5-1")).toBeUndefined();
@@ -236,7 +287,6 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
       "workers-ai/@cf/openai/gpt-oss-120b": "low",
       "workers-ai/@cf/openai/gpt-oss-20b": "low",
       "workers-ai/@cf/qwen/qwen3.8-27b": "low",
-      "workers-ai/@cf/nvidia/nemotron-3-120b-a12b": "low",
       "workers-ai/@cf/zai-org/glm-4.7-flash": "low",
       "workers-ai/@cf/google/gemma-4-26b-a4b-it": "high",
     });
@@ -250,8 +300,26 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
   });
 
   it("supportedEfforts: カタログの thinkingLevelMap に従う（fable と astra は off 不可、luna / sol は minimal 不可）", () => {
-    const claude = supportedEfforts("anthropic/claude-sonnet-5-5");
-    expect(claude).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    // pi-ai 1.6.1 から sonnet・opus 5.5 も off が null（思考を止められない）
+    expect(supportedEfforts("anthropic/claude-haiku-5-5")).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    for (const id of ["anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"]) {
+      expect(supportedEfforts(id), id).toEqual([
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ]);
+    }
     expect(supportedEfforts("anthropic/claude-fable-5-1")).not.toContain("off");
     expect(supportedEfforts("anthropic/claude-fable-5-1")).toContain("max");
     expect(supportedEfforts("openai/gpt-6-astra")).not.toContain("off");
@@ -363,7 +431,6 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     "workers-ai/@cf/openai/gpt-oss-120b",
     "workers-ai/@cf/openai/gpt-oss-20b",
     "workers-ai/@cf/qwen/qwen3.8-27b",
-    "workers-ai/@cf/nvidia/nemotron-3-120b-a12b",
     "workers-ai/@cf/zai-org/glm-4.7-flash",
     "workers-ai/@cf/google/gemma-4-26b-a4b-it",
   ];
@@ -392,20 +459,24 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     }
   });
 
-  it("思考レベルは Workers AI のレジストリの thinkingLevelMap に従う（gemma は off / high だけ、gpt-oss は low / medium / high）", () => {
-    expect(supportedEfforts("workers-ai/@cf/google/gemma-4-26b-a4b-it")).toEqual(["off", "high"]);
+  it("思考レベルは Workers AI のレジストリの thinkingLevelMap に従う（gemma は map が無く xhigh / max 以外すべて、gpt-oss は low / medium / high）", () => {
+    // pi-ai 1.8.0 の Workers AI のレジストリは gemma の thinkingLevelMap を持たない（1.3.0 は off / high だけ）
+    expect(supportedEfforts("workers-ai/@cf/google/gemma-4-26b-a4b-it")).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+    ]);
     expect(supportedEfforts("workers-ai/@cf/openai/gpt-oss-120b")).toEqual([
       "low",
       "medium",
       "high",
     ]);
-    // gemma に low を指定しても無視して初期値（high）のまま
+    // gpt-oss に off を指定しても無視して初期値（low）のまま
     expect(
-      effortFor(
-        "workers-ai/@cf/google/gemma-4-26b-a4b-it",
-        "workers-ai/@cf/google/gemma-4-26b-a4b-it=low",
-      ),
-    ).toBe("high");
+      effortFor("workers-ai/@cf/openai/gpt-oss-120b", "workers-ai/@cf/openai/gpt-oss-120b=off"),
+    ).toBe("low");
   });
 
   it("providerOf: id の接頭辞（許可リストに無ければ undefined）", () => {
@@ -416,10 +487,24 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     expect(providerOf("toString")).toBeUndefined();
   });
 
-  it("piModelId: Pi（createAI）に渡す id。Workers AI は workers-ai/ を外した @cf/ の id、他はそのまま", () => {
+  it("piModelId: Pi（createAI）に渡す id。Workers AI は workers-ai/ を外した @cf/ の id、Anthropic は AI Gateway のカタログの綴り（版の数字の間をドット）、OpenAI はそのまま", () => {
     expect(piModelId("workers-ai/@cf/openai/gpt-oss-120b")).toBe("@cf/openai/gpt-oss-120b");
-    expect(piModelId("anthropic/claude-sonnet-5-5")).toBe("anthropic/claude-sonnet-5-5");
+    expect(piModelId("anthropic/claude-sonnet-5-5")).toBe("anthropic/claude-sonnet-5.5");
+    expect(piModelId("anthropic/claude-fable-5-1")).toBe("anthropic/claude-fable-5.1");
     expect(piModelId("openai/gpt-6-sol")).toBe("openai/gpt-6-sol");
+    expect(piModelId("openai/gpt-6.1-sol")).toBe("openai/gpt-6.1-sol");
+  });
+
+  it("rovoModelIdOf: Pi の id（・カタログの id・rovo の id）から rovo の id に戻す。許可リストの全 id で往復する", () => {
+    for (const id of ALLOWED_MODEL_IDS) {
+      expect(rovoModelIdOf(piModelId(id)), id).toBe(id);
+      expect(rovoModelIdOf(id), id).toBe(id);
+      expect(rovoModelIdOf(MODEL_CATALOG_IDS[id] as string), id).toBe(id);
+    }
+    expect(rovoModelIdOf("anthropic/claude-sonnet-5.5")).toBe("anthropic/claude-sonnet-5-5");
+    expect(rovoModelIdOf("anthropic/claude-opus-5")).toBeUndefined();
+    expect(rovoModelIdOf("toString")).toBeUndefined();
+    expect(rovoModelIdOf("__proto__")).toBeUndefined();
   });
 });
 
@@ -433,7 +518,6 @@ describe("既定のモデルの順序（D10b）", () => {
       "workers-ai/@cf/openai/gpt-oss-120b",
       "workers-ai/@cf/openai/gpt-oss-20b",
       "workers-ai/@cf/qwen/qwen3.8-27b",
-      "workers-ai/@cf/nvidia/nemotron-3-120b-a12b",
       "workers-ai/@cf/zai-org/glm-4.7-flash",
       "workers-ai/@cf/google/gemma-4-26b-a4b-it",
       "openai/gpt-6.1-sol",
@@ -635,8 +719,10 @@ describe("単価の上書き（カタログの誤りの補正）", () => {
     ).toBeCloseTo(2.5, 9);
   });
 
-  it("priceOverrideFor は上書きがあるモデルだけ cost（Pi の Model.cost と同じ形）を返す。他は undefined", () => {
-    expect(priceOverrideFor("anthropic/claude-sonnet-5-5")).toEqual({ cacheRead: 0.1 });
+  it("pi-ai 1.8.0 のカタログで sonnet-5-5 の cacheRead が 0.1 に直ったので、上書きは無い", () => {
+    expect(PRICE_OVERRIDES).toEqual({});
+    expect(priceOverrideFor("anthropic/claude-sonnet-5-5")).toBeUndefined();
+    expect(priceOverrideFor("anthropic/claude-sonnet-5.5")).toBeUndefined();
     expect(priceOverrideFor("anthropic/claude-haiku-5-5")).toBeUndefined();
     expect(priceOverrideFor("toString")).toBeUndefined();
   });

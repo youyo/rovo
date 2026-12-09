@@ -88,25 +88,21 @@ describe("dropErrorBeforeResponseFailed", () => {
   });
 });
 
-describe("withResponsesSseFix（AI バインディングを包む）", () => {
+describe("withResponsesSseFix（AI バインディングを包む。agents 0.35.0 の /run の経路）", () => {
   function fakeBinding(response: () => Response) {
-    const seen: unknown[] = [];
+    const seen: { model?: unknown; input?: unknown; url?: unknown }[] = [];
     const target = {
       aiGatewayLogId: "log-1" as string | null,
-      run: async (_m: string, input: unknown) => {
-        seen.push(input);
-        return response();
-      },
-      gateway(id: string) {
+      async run(model: string, input: unknown, _options?: unknown) {
         // 本物の binding は this が違うと失敗する。元のオブジェクトで呼ばれているかを確かめる
         if (this !== target) throw new TypeError("Illegal invocation");
-        return {
-          id,
-          run: async (input: unknown) => {
-            seen.push(input);
-            return response();
-          },
-        };
+        seen.push({ model, input });
+        return response();
+      },
+      async fetch(url: string, _init?: unknown) {
+        if (this !== target) throw new TypeError("Illegal invocation");
+        seen.push({ url });
+        return response();
       },
     };
     return { target, seen };
@@ -114,34 +110,45 @@ describe("withResponsesSseFix（AI バインディングを包む）", () => {
   const sseOf = (events: { type: string }[]) =>
     new Response(events.map((e) => block(e)).join(""), {
       status: 200,
-      headers: { "content-type": "text/event-stream", "cf-aig-log-id": "log-2" },
+      headers: {
+        "content-type": "text/event-stream",
+        "cf-aig-log-id": "log-2",
+        "cf-aig-run-id": "run-1",
+      },
     });
+  const runOptions = (openaiEndpoint?: string) => ({
+    gateway: { id: "gw" },
+    returnRawResponse: true,
+    ...(openaiEndpoint !== undefined ? { openaiEndpoint } : {}),
+  });
+  const RESUME = "https://workers-binding.ai/ai-gateway/gateways/gw/run/run-1/resume?from=2";
 
-  it("OpenAI の responses の SSE だけ変換する。status とヘッダーは保つ", async () => {
-    const { target } = fakeBinding(() => sseOf([created, errorEvent, failed]));
+  it("openaiEndpoint が /v1/responses の run の SSE だけ変換する。status とヘッダーは保つ", async () => {
+    const { target, seen } = fakeBinding(() => sseOf([created, errorEvent, failed]));
     const ai = withResponsesSseFix(target as never) as unknown as typeof target;
-    for (const endpoint of ["v1/responses", "responses"]) {
-      const res = (await ai
-        .gateway("gw")
-        .run({ provider: "openai", endpoint, headers: {}, query: {} } as never)) as Response;
-      expect(res.status).toBe(200);
-      expect(res.headers.get("cf-aig-log-id")).toBe("log-2");
-      expect(await res.text()).toBe(block(created) + block(failed));
-    }
+    const res = (await ai.run(
+      "openai/gpt-6-sol",
+      { input: [] },
+      runOptions("/v1/responses"),
+    )) as Response;
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cf-aig-log-id")).toBe("log-2");
+    expect(res.headers.get("cf-aig-run-id")).toBe("run-1");
+    expect(await res.text()).toBe(block(created) + block(failed));
+    expect(seen).toEqual([{ model: "openai/gpt-6-sol", input: { input: [] } }]);
   });
 
-  it("OpenAI の responses 以外（Anthropic・chat completions）と JSON の応答は触らない", async () => {
+  it("Responses 以外（Anthropic の /v1/messages・chat completions・Workers AI）と JSON の応答は触らない", async () => {
     const raw = [created, errorEvent, failed].map((e) => block(e)).join("");
     const { target } = fakeBinding(() => sseOf([created, errorEvent, failed]));
     const ai = withResponsesSseFix(target as never) as unknown as typeof target;
-    for (const [provider, endpoint] of [
-      ["anthropic", "v1/messages"],
-      ["openai", "v1/chat/completions"],
+    for (const [model, endpoint] of [
+      ["anthropic/claude-sonnet-5.5", "/v1/messages"],
+      ["openai/gpt-6-sol", "/v1/chat/completions"],
+      ["@cf/openai/gpt-oss-120b", undefined],
     ] as const) {
-      const res = (await ai
-        .gateway("gw")
-        .run({ provider, endpoint, headers: {}, query: {} } as never)) as Response;
-      expect(await res.text()).toBe(raw);
+      const res = (await ai.run(model, {}, runOptions(endpoint))) as Response;
+      expect(await res.text(), model).toBe(raw);
     }
     const json = fakeBinding(
       () =>
@@ -151,18 +158,29 @@ describe("withResponsesSseFix（AI バインディングを包む）", () => {
         }),
     );
     const wrapped = withResponsesSseFix(json.target as never) as unknown as typeof json.target;
-    const res = (await wrapped
-      .gateway("gw")
-      .run({ provider: "openai", endpoint: "v1/responses" } as never)) as Response;
+    const res = (await wrapped.run(
+      "openai/gpt-6-sol",
+      {},
+      runOptions("/v1/responses"),
+    )) as Response;
     expect(res.status).toBe(429);
     expect(await res.text()).toBe('{"error":{"code":"insufficient_quota"}}');
   });
 
-  it("gateway 以外（run・aiGatewayLogId）は元の binding のまま。aiGatewayLogId は呼んだ後の値を読む", async () => {
-    const { target, seen } = fakeBinding(() => new Response("ok"));
+  it("/run の再開（resume）の SSE も変換する。それ以外の fetch は触らない", async () => {
+    const raw = [errorEvent, failed].map((e) => block(e)).join("");
+    const { target, seen } = fakeBinding(() => sseOf([errorEvent, failed]));
+    const ai = withResponsesSseFix(target as never) as unknown as typeof target;
+    expect(await (await ai.fetch(RESUME)).text()).toBe(block(failed));
+    const other = "https://workers-binding.ai/ai-gateway/gateways/gw/openai/v1/responses";
+    expect(await (await ai.fetch(other)).text()).toBe(raw);
+    expect(seen).toEqual([{ url: RESUME }, { url: other }]);
+  });
+
+  it("aiGatewayLogId などのプロパティは元の binding から、呼んだ後の値を読む", async () => {
+    const { target } = fakeBinding(() => new Response("ok"));
     const ai = withResponsesSseFix(target as never) as unknown as typeof target;
     expect(await (await ai.run("@cf/x", { a: 1 })).text()).toBe("ok");
-    expect(seen).toEqual([{ a: 1 }]);
     target.aiGatewayLogId = "log-3";
     expect(ai.aiGatewayLogId).toBe("log-3");
   });

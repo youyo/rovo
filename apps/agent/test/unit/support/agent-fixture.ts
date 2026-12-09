@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
+import { num, str } from "@earendil-works/pi-schema";
 import { setAgentTestOverrides } from "../../../src/agent/deps";
 import type { Phase, ResultDto, TaskSpec } from "../../../src/agent/types";
+import { openObject } from "../../../src/pi/schema";
 import type { ScriptStep } from "../../../src/pi/scripted-provider";
 import type { ExecResult } from "../../../src/sandbox-port";
 import type { SandboxToolsFactory } from "../../../src/tools/types";
@@ -302,7 +303,7 @@ export function newFixture(
     defineTool({
       name: "write_note",
       description: "write a note",
-      parameters: Type.Object({ text: Type.String() }),
+      parameters: openObject({ text: str() }),
       replay: "safe",
       async execute(args) {
         await port.writeFile("/workspace/note.txt", args.text);
@@ -312,7 +313,7 @@ export function newFixture(
     defineTool({
       name: "echo",
       description: "return the text as the tool output",
-      parameters: Type.Object({ text: Type.String() }),
+      parameters: openObject({ text: str() }),
       replay: "safe",
       async execute(args) {
         return { output: [{ type: "text", text: args.text }] };
@@ -321,7 +322,7 @@ export function newFixture(
     defineTool({
       name: "gate",
       description: "block until released",
-      parameters: Type.Object({}),
+      parameters: openObject({}),
       replay: "safe",
       async execute() {
         gateState.entered = true;
@@ -332,7 +333,7 @@ export function newFixture(
     defineTool({
       name: "advance_clock",
       description: "advance the test clock by ms",
-      parameters: Type.Object({ ms: Type.Number() }),
+      parameters: openObject({ ms: num() }),
       replay: "safe",
       async execute(args) {
         clock.now += args.ms;

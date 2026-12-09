@@ -101,6 +101,13 @@ const ALLOW = [
     reason:
       "wrangler types が生成する型ファイルの先頭コメントの hash（アカウント ID ではない）。場所と行の形の両方が合うときだけ許可する",
   },
+  {
+    rule: "hex32-id",
+    where: /(?:^|[\s/])pnpm-lock\.yaml(?::\d+)?$/,
+    line: /^\s*(?:version: )?(?:[a-z0-9@/._-]+@)?\d+\.\d+\.\d+\([0-9a-f]{32}\):?$/,
+    reason:
+      "pnpm が peer の組み合わせを 32 桁の hash にまとめた lockfile の版の接尾辞（例: agents@0.35.0(<hash>)。アカウント ID ではない）。場所と行の形の両方が合うときだけ許可する",
+  },
 ];
 
 // 追跡されてはいけないパス（現在と履歴の両方）

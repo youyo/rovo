@@ -8,8 +8,9 @@ import { withResponsesSseFix } from "./responses-sse";
  *
  * Workers AI のモデル（"workers-ai/@cf/openai/gpt-oss-120b" など。D10b）は、createAI に `@cf/...` の id で渡す
  * （`workers-ai/...` の specifier は createAI が TypeError で拒否する）。api は cloudflare-ai で、env.AI.run に
- * tools / reasoning_effort / max_tokens 付きの chat completions として流れる。Anthropic / OpenAI は AI Gateway の
- * universal endpoint（BYOK のキー）。
+ * tools / reasoning_effort / max_tokens 付きの chat completions として流れる。Anthropic / OpenAI も agents 0.35.0 からは
+ * env.AI.run（/run）で AI Gateway のカタログのモデルとして送る（BYOK のキー）。createAI は Anthropic をカタログのドット表記
+ * （"anthropic/claude-sonnet-5.5"）で引くので、rovo の id（ハイフン表記）は piModelId で直して渡す。公開する rovo の id は変えない。
  * OpenAI の Responses の SSE は、response.failed の直前の error イベントを落としてから pi-ai に渡す（withResponsesSseFix。
  * 残高切れを response.failed の error.code で判定するため）。
  */

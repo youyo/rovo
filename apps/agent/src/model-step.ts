@@ -7,8 +7,8 @@ import {
   normalizeContext,
   type Provider,
   type ThinkingLevel,
-  type TSchema,
 } from "@earendil-works/pi-ai";
+import type { Schema } from "@earendil-works/pi-schema";
 import { computeCostUsd, type ModelPrice } from "@rovo/models";
 import {
   guardProvider,
@@ -30,7 +30,7 @@ const finiteCount = (v: unknown): number =>
 export interface StepToolDef {
   name: string;
   description: string;
-  parameters: TSchema;
+  parameters: Schema;
 }
 
 export interface StepToolCall {

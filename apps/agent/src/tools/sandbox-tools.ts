@@ -1,5 +1,5 @@
-import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
+import { bool, int, num, opt, str } from "@earendil-works/pi-schema";
 import {
   buildProgressTail,
   normalizeCommandProgress,
@@ -7,6 +7,7 @@ import {
   workspaceRelativePath,
 } from "@rovo/audit";
 import { GIT_ISOLATION_ENV, isolatedGit, pushTarget } from "../git-isolation";
+import { openObject } from "../pi/schema";
 import { maskSecrets } from "../redact";
 import type { ExecResult, SandboxPort } from "../sandbox-port";
 import {
@@ -178,12 +179,12 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
   const read_file = defineTool({
     name: "read_file",
     description: `Read a text file under ${root} with line numbers. Supports start_line/end_line (1-based, inclusive); at most ${READ_MAX_LINES} lines / ${READ_MAX_BYTES} bytes per call. ${UNTRUSTED_NOTE}`,
-    parameters: Type.Object({
-      path: Type.String({
+    parameters: openObject({
+      path: str({
         description: "File path (relative to the workspace, or absolute inside it)",
       }),
-      start_line: Type.Optional(Type.Integer({ minimum: 1 })),
-      end_line: Type.Optional(Type.Integer({ minimum: 1 })),
+      start_line: opt(int({ minimum: 1 })),
+      end_line: opt(int({ minimum: 1 })),
     }),
     replay: "safe",
     execute: guarded(
@@ -233,9 +234,9 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
   const list_files = defineTool({
     name: "list_files",
     description: `List files and directories under a path (depth <= ${LIST_MAX_DEPTH}, up to ${LIST_MAX_ENTRIES} entries; .git and node_modules are skipped). Entries are prefixed with f (file), d (directory) or l (symlink). ${UNTRUSTED_NOTE}`,
-    parameters: Type.Object({
-      path: Type.Optional(Type.String({ description: "Directory (default: workspace root)" })),
-      max_depth: Type.Optional(Type.Integer({ minimum: 1, maximum: LIST_MAX_DEPTH })),
+    parameters: openObject({
+      path: opt(str({ description: "Directory (default: workspace root)" })),
+      max_depth: opt(int({ minimum: 1, maximum: LIST_MAX_DEPTH })),
     }),
     replay: "safe",
     execute: guarded("list_files", async (args: { path?: string; max_depth?: number }) => {
@@ -280,17 +281,13 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
   const search = defineTool({
     name: "search",
     description: `Search file contents with ripgrep (regex by default). Returns path:line:text, up to ${SEARCH_MAX_RESULTS} lines. ${UNTRUSTED_NOTE}`,
-    parameters: Type.Object({
-      pattern: Type.String({ minLength: 1 }),
-      path: Type.Optional(
-        Type.String({ description: "File or directory (default: workspace root)" }),
-      ),
-      glob: Type.Optional(Type.String({ description: "Only files matching this glob, e.g. *.ts" })),
-      case_insensitive: Type.Optional(Type.Boolean()),
-      fixed_strings: Type.Optional(
-        Type.Boolean({ description: "Treat the pattern as a literal string" }),
-      ),
-      max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: SEARCH_MAX_RESULTS })),
+    parameters: openObject({
+      pattern: str({ minLength: 1 }),
+      path: opt(str({ description: "File or directory (default: workspace root)" })),
+      glob: opt(str({ description: "Only files matching this glob, e.g. *.ts" })),
+      case_insensitive: opt(bool()),
+      fixed_strings: opt(bool({ description: "Treat the pattern as a literal string" })),
+      max_results: opt(int({ minimum: 1, maximum: SEARCH_MAX_RESULTS })),
     }),
     replay: "safe",
     execute: guarded(
@@ -350,7 +347,7 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
   const write_file = defineTool({
     name: "write_file",
     description: `Write the full content of a file under ${root} (creates parent directories, overwrites). Max ${WRITE_MAX_BYTES} bytes.`,
-    parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+    parameters: openObject({ path: str(), content: str() }),
     replay: "safe",
     execute: guarded("write_file", async (args: { path: string; content: string }) => {
       const path = resolveWorkspacePath(root, args.path);
@@ -378,10 +375,10 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
     name: "edit_file",
     description:
       "Replace one occurrence of old_string with new_string in a file. old_string must match exactly once (include enough surrounding context); 0 or 2+ matches is an error and nothing is changed.",
-    parameters: Type.Object({
-      path: Type.String(),
-      old_string: Type.String(),
-      new_string: Type.String(),
+    parameters: openObject({
+      path: str(),
+      old_string: str(),
+      new_string: str(),
     }),
     replay: "unsafe",
     execute: guarded(
@@ -419,11 +416,11 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
   const bash = defineTool({
     name: "bash",
     description: `Run a shell command with bash -lc in the sandbox container (default timeout ${BASH_DEFAULT_TIMEOUT_S}s, max ${BASH_MAX_TIMEOUT_S}s). Output keeps the last ${BASH_MAX_OUTPUT_BYTES} bytes of stdout and of stderr. Every process you start is killed when the call ends: background processes (&, nohup, setsid) do not survive. Each call starts at the workspace root; a cd does not carry over to the next call, so do not put cd at the start of the command. To run in a subdirectory, pass it as cwd (e.g. apps/agent; a leading cd is moved into cwd automatically). ${UNTRUSTED_NOTE}`,
-    parameters: Type.Object({
-      command: Type.String({ minLength: 1 }),
-      timeout_seconds: Type.Optional(Type.Number({ minimum: 1, maximum: BASH_MAX_TIMEOUT_S })),
-      cwd: Type.Optional(
-        Type.String({
+    parameters: openObject({
+      command: str({ minLength: 1 }),
+      timeout_seconds: opt(num({ minimum: 1, maximum: BASH_MAX_TIMEOUT_S })),
+      cwd: opt(
+        str({
           description:
             "Working directory as a path relative to the workspace root (e.g. apps/agent). Defaults to the root. Use this instead of cd.",
         }),
@@ -576,7 +573,7 @@ export function createSandboxToolsImpl(port: SandboxPort, context: ToolContext) 
     name: "git_commit",
     description:
       "Stage all changes (git add -A) and create a local commit with the given message. Reports when there is nothing to commit. The commit is pushed to the task branch automatically; never run git push yourself. Before pushing, the changes since the last push are scanned for secrets (tokens, private keys); if one is found nothing is pushed and the result tells you where.",
-    parameters: Type.Object({ message: Type.String({ minLength: 1, maxLength: 5000 }) }),
+    parameters: openObject({ message: str({ minLength: 1, maxLength: 5000 }) }),
     replay: "unsafe",
     execute: guarded("git_commit", async (args: { message: string }) => {
       if (typeof args.message !== "string" || args.message.trim() === "")

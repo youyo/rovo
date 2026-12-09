@@ -6,7 +6,7 @@
   "scripts": {},
   "dependencies": {
     "@rovo/audit": "workspace:*",
-    "agents": "0.28.1"
+    "agents": "0.35.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.4.4",

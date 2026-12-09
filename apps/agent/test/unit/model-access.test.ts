@@ -1,9 +1,18 @@
-import { normalizeContext, Type } from "@earendil-works/pi-ai";
-import { type Effort, isEffort } from "@rovo/models";
+import { createModels, normalizeContext } from "@earendil-works/pi-ai";
+import { str } from "@earendil-works/pi-schema";
+import {
+  ALLOWED_MODEL_IDS,
+  type Effort,
+  isEffort,
+  piModelId,
+  providerOf,
+  rovoModelIdOf,
+} from "@rovo/models";
 import { describe, expect, it } from "vitest";
 import { modelEffort, reasoningFor } from "../../src/agent/config";
 import { createModelAccess, sessionModelRef } from "../../src/agent/model-access";
 import { guardProvider } from "../../src/pi/guard-provider";
+import { openObject } from "../../src/pi/schema";
 
 // D10b: Workers AI のモデルが、AI バインディング（env.AI.run）経由で、tool calling と思考レベルつきで動くことを確かめる。
 // 実 AI は呼ばず、バインディングは偽物（run の引数を記録し、chat completions の SSE を返す）。
@@ -67,18 +76,70 @@ const context = () =>
       {
         name: "report_completion",
         description: "report",
-        parameters: Type.Object({ summary: Type.String() }),
+        parameters: openObject({ summary: str() }),
       },
     ],
   });
 
 describe("sessionModelRef / piModelId: Pi に渡す id", () => {
-  it("Workers AI は @cf/ の id（createAI は workers-ai/ の specifier を TypeError で拒否する）、他は rovo の id のまま", () => {
+  it("Workers AI は @cf/ の id（createAI は workers-ai/ の specifier を TypeError で拒否する）。Anthropic はカタログのドット表記（agents 0.35.0 の createAI の検索の鍵）、OpenAI は rovo の id のまま", () => {
     expect(sessionModelRef(OSS)).toEqual({ provider: "cloudflare", id: "@cf/openai/gpt-oss-120b" });
     expect(sessionModelRef("anthropic/claude-sonnet-5-5")).toEqual({
       provider: "cloudflare",
-      id: "anthropic/claude-sonnet-5-5",
+      id: "anthropic/claude-sonnet-5.5",
     });
+    expect(sessionModelRef("openai/gpt-6.1-sol")).toEqual({
+      provider: "cloudflare",
+      id: "openai/gpt-6.1-sol",
+    });
+  });
+});
+
+// G1（ADR-02 の PR-1）: 許可リストのすべてのモデルが、agents 0.35.0 の createAI で解決でき、Pi の registry でも
+// セッションの参照（sessionModelRef）で引け、/run に正しいカタログの id で届く。本番の AI は呼ばない（偽の binding）
+describe("G1: 許可リストのすべてのモデルが createAI で解決できる", () => {
+  /** 上流の失敗（500 の JSON）を返す偽の binding。run に届いた model を記録する */
+  const failing = () =>
+    new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+      status: 500,
+      headers: { "content-type": "application/json" },
+    });
+
+  for (const id of ALLOWED_MODEL_IDS) {
+    it(`${id}: model() が投げず、id は Pi の id で、rovo の id に戻せる。registry でも引ける。/run にカタログの id で届く`, async () => {
+      const { binding, calls } = fakeAI(failing);
+      const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+      const model = access.model(id);
+      expect(model.id).toBe(piModelId(id));
+      expect(model.provider).toBe("cloudflare");
+      expect(rovoModelIdOf(model.id)).toBe(id);
+
+      // Pi のセッションは sessionModelRef で registry からモデルを引く（AgentDO の Harness と同じ組み方）
+      const models = createModels();
+      models.setProvider(access.provider);
+      const ref = sessionModelRef(id);
+      expect(models.getModel(ref.provider, ref.id)?.id).toBe(model.id);
+
+      await access.provider.streamSimple(model, context(), { maxTokens: 10 }).result();
+      expect(calls).toHaveLength(1);
+      // Workers AI は @cf/ の id、Anthropic / OpenAI は AI Gateway のカタログの id（Anthropic はドット表記）
+      expect(calls[0]?.model).toBe(piModelId(id));
+      expect(calls[0]?.options).toMatchObject({ gateway: { id: "gw-1" }, returnRawResponse: true });
+      const endpoint = calls[0]?.options.openaiEndpoint;
+      if (providerOf(id) === "openai") expect(endpoint).toBe("/v1/responses");
+      if (providerOf(id) === "anthropic") expect(endpoint).toBe("/v1/messages");
+      // Anthropic の経路は pi-ai の anthropic-messages を初回に遅延 import する
+    }, 30_000);
+  }
+
+  it("Anthropic の rovo の id（ハイフン表記）をそのまま createAI に渡すと解決できない（piModelId が要る理由）", () => {
+    const { binding } = fakeAI(failing);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    const models = createModels();
+    models.setProvider(access.provider);
+    expect(models.getModel("cloudflare", "anthropic/claude-sonnet-5-5")).toBeUndefined();
+    // 1.3.0 のセッションが持っていた参照（cloudflare/anthropic/claude-sonnet-5-5）は 0.35.0 の registry に無い（G5）
+    expect(models.getModel("cloudflare", "anthropic/claude-sonnet-5.5")).toBeDefined();
   });
 });
 
@@ -206,4 +267,44 @@ describe("spec.effort（タスクごとの思考レベル）→ reasoning → Wo
       expect(isEffort(bad), JSON.stringify(bad)).toBe(false);
     }
   });
+});
+
+// G6（ADR-02 の PR-1）: 思考オフ（reasoning を渡さない）の Anthropic のペイロード。pi-ai 1.6.1 から sonnet・opus 5.5 は
+// カタログの thinkingLevelMap の off が null で、Pi は thinking を送らない（disabled も送らない）。haiku は off が
+// disabled のままで、THINKING_OFF（guardProvider の補正）も disabled のまま送る。補正の表（THINKING_OFF）と食い違わない
+describe("G6: 思考オフの Anthropic のペイロード（guardProvider 越し、/run に届く body）", () => {
+  const failing = () =>
+    new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+      status: 500,
+      headers: { "content-type": "application/json" },
+    });
+
+  for (const [id, thinking] of [
+    ["anthropic/claude-sonnet-5-5", undefined],
+    ["anthropic/claude-opus-5-5", undefined],
+    ["anthropic/claude-haiku-5-5", { type: "disabled" }],
+  ] as const) {
+    it(`${id}: thinking は ${JSON.stringify(thinking)}`, async () => {
+      const { binding, calls } = fakeAI(failing);
+      const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+      const provider = guardProvider(access.provider, async () => ({
+        maxTokens: 100,
+        metadata: {},
+      }));
+      await provider.streamSimple(access.model(id), context(), { maxTokens: 100 }).result();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.input.thinking).toEqual(thinking);
+      // 思考を指定したときは disabled 以外の thinking が入る。オフとの違いがペイロードに出ていることの対照
+      const on = fakeAI(failing);
+      const accessOn = createModelAccess({ AI: on.binding as never, AI_GATEWAY_ID: "gw-1" });
+      const guardedOn = guardProvider(accessOn.provider, async () => ({
+        maxTokens: 100,
+        metadata: {},
+        reasoning: "low",
+      }));
+      await guardedOn.streamSimple(accessOn.model(id), context(), { maxTokens: 100 }).result();
+      expect(on.calls[0]?.input.thinking).toBeDefined();
+      expect(on.calls[0]?.input.thinking).not.toEqual({ type: "disabled" });
+    }, 30_000);
+  }
 });

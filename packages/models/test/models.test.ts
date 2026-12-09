@@ -41,10 +41,11 @@ import {
 } from "../src";
 
 describe("許可リストとカタログ", () => {
-  it("許可リストは仕様どおりの 13 件（Anthropic 4 + OpenAI 4 + Workers AI の無料プラン 5）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
+  it("許可リストは仕様どおりの 17 件（Anthropic 5 + OpenAI 7 + Workers AI の無料プラン 5）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
     expect(Object.keys(MODEL_CATALOG_IDS).sort()).toEqual(
       [
         "anthropic/claude-fable-5-1",
+        "anthropic/claude-fable-5-2",
         "anthropic/claude-haiku-5-5",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
@@ -52,6 +53,9 @@ describe("許可リストとカタログ", () => {
         "openai/gpt-6-luna",
         "openai/gpt-6-sol",
         "openai/gpt-6.1-sol",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
         "workers-ai/@cf/google/gemma-4-26b-a4b-it",
         "workers-ai/@cf/openai/gpt-oss-120b",
         "workers-ai/@cf/openai/gpt-oss-20b",
@@ -61,6 +65,12 @@ describe("許可リストとカタログ", () => {
     );
     expect(MODEL_CATALOG_IDS["openai/gpt-6-sol"]).toBe("gpt-6-sol");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.1-sol"]).toBe("gpt-6.1-sol");
+    expect(MODEL_CATALOG_IDS["anthropic/claude-fable-5-2"]).toBe("claude-fable-5-2");
+    expect(MODEL_CATALOG_IDS["openai/gpt-6.2-sol"]).toBe("gpt-6.2-sol");
+    expect(MODEL_CATALOG_IDS["openai/gpt-6.2-astra"]).toBe("gpt-6.2-astra");
+    expect(MODEL_CATALOG_IDS["openai/gpt-6.1-terra"]).toBe("gpt-6.1-terra");
+    // gpt-6.2-luna は入れない（カタログにも無い）
+    expect(ALLOWED_MODEL_IDS).not.toContain("openai/gpt-6.2-luna");
     expect(DEFAULT_MODEL).toBe("anthropic/claude-sonnet-5-5");
   });
 
@@ -167,6 +177,118 @@ describe("許可リストとカタログ", () => {
   });
 });
 
+describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。手書きの上書きは無い）", () => {
+  const usd = (n: number) => n / 1e6;
+
+  it("claude-fable-5-2: 8 / 40 / cacheRead 0.2 / cacheWrite 10 で tier なし。fable-5-1（10 / 50）より安い", () => {
+    expect(modelInfo("anthropic/claude-fable-5-2")).toMatchObject({
+      provider: "anthropic",
+      api: "anthropic-messages",
+      forceAdaptiveThinking: true,
+      price: {
+        inputPerMTok: 8,
+        outputPerMTok: 40,
+        cacheReadPerMTok: 0.2,
+        cacheWritePerMTok: 10,
+        tiers: [],
+      },
+    });
+    expect(PRICE_OVERRIDES).toEqual({});
+  });
+
+  // 3 つの GPT: 入力側の合計（input + cacheRead + cacheWrite）が 272,000 を超えたら、上位の単価が全体に掛かる
+  // [id, 基本 {input, output, cacheRead, cacheWrite}, 上位 {同}]
+  const gpt = [
+    [
+      "openai/gpt-6.2-sol",
+      { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 },
+    ],
+    [
+      "openai/gpt-6.2-astra",
+      { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+      { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+    ],
+    [
+      "openai/gpt-6.1-terra",
+      { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+      { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 },
+    ],
+  ] as const;
+
+  for (const [id, base, upper] of gpt) {
+    it(`${id}: 基本と 272k 超の tier をキャッシュまで持ち、境界の直前は基本・直後は上位の単価で全体を計算する`, () => {
+      const info = modelInfo(id);
+      if (!info) throw new Error(`${id} missing`);
+      expect(info).toMatchObject({
+        provider: "openai",
+        api: "openai-responses",
+        toolCalling: true,
+      });
+      expect(info.price).toMatchObject({
+        inputPerMTok: base.input,
+        outputPerMTok: base.output,
+        cacheReadPerMTok: base.cacheRead,
+        cacheWritePerMTok: base.cacheWrite,
+      });
+      expect(info.price.tiers).toEqual([
+        {
+          inputTokensAbove: 272_000,
+          inputPerMTok: upper.input,
+          outputPerMTok: upper.output,
+          cacheReadPerMTok: upper.cacheRead,
+          cacheWritePerMTok: upper.cacheWrite,
+        },
+      ]);
+      // 境界ちょうど（合計 272,000）は基本の単価
+      expect(
+        computeCostUsd(info.price, {
+          input: 100_000,
+          output: 1_000,
+          cacheRead: 100_000,
+          cacheWrite: 72_000,
+        }),
+      ).toBeCloseTo(
+        usd(
+          100_000 * base.input +
+            1_000 * base.output +
+            100_000 * base.cacheRead +
+            72_000 * base.cacheWrite,
+        ),
+        12,
+      );
+      // 1 トークン超えた（合計 272,001）ら、上位の単価が input / output / cacheRead / cacheWrite の全部に掛かる
+      expect(
+        computeCostUsd(info.price, {
+          input: 100_001,
+          output: 1_000,
+          cacheRead: 100_000,
+          cacheWrite: 72_000,
+        }),
+      ).toBeCloseTo(
+        usd(
+          100_001 * upper.input +
+            1_000 * upper.output +
+            100_000 * upper.cacheRead +
+            72_000 * upper.cacheWrite,
+        ),
+        12,
+      );
+      // 直前（271,999）は基本
+      expect(
+        computeCostUsd(info.price, { input: 271_999, output: 0, cacheRead: 0, cacheWrite: 0 }),
+      ).toBeCloseTo(usd(271_999 * base.input), 12);
+      // 直後（272,001）は上位（出力だけでは tier に入らない）
+      expect(
+        computeCostUsd(info.price, { input: 272_001, output: 0, cacheRead: 0, cacheWrite: 0 }),
+      ).toBeCloseTo(usd(272_001 * upper.input), 12);
+      expect(
+        computeCostUsd(info.price, { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0 }),
+      ).toBeCloseTo(base.output, 12);
+    });
+  }
+});
+
 describe("computeCostUsd", () => {
   const sonnet = modelInfo("anthropic/claude-sonnet-5-5")?.price;
   const haiku = modelInfo("anthropic/claude-haiku-5-5")?.price;
@@ -266,6 +388,8 @@ describe("thinkingOffFor（思考をオフにするときの値）", () => {
   });
   it("fable・OpenAI・表に無いモデルは undefined（置き換えない）", () => {
     expect(thinkingOffFor("anthropic/claude-fable-5-1")).toBeUndefined();
+    expect(thinkingOffFor("anthropic/claude-fable-5-2")).toBeUndefined();
+    expect(thinkingOffFor("openai/gpt-6.2-sol")).toBeUndefined();
     expect(thinkingOffFor("openai/gpt-6-sol")).toBeUndefined();
     expect(thinkingOffFor("claude-unknown-9")).toBeUndefined();
     expect(thinkingOffFor("toString")).toBeUndefined();
@@ -273,16 +397,20 @@ describe("thinkingOffFor（思考をオフにするときの値）", () => {
 });
 
 describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
-  it("初期値は決定どおり（haiku=low / sonnet=high / opus=medium / fable=low / luna=low / sol=medium / astra=low）", () => {
+  it("初期値は決定どおり（haiku=low / sonnet=high / opus=medium / fable=low / luna=low / sol=medium / astra=low / terra=medium。新しい版は同系統の既存のモデルと同じ）", () => {
     expect(EFFORTS).toEqual({
       "anthropic/claude-haiku-5-5": "low",
       "anthropic/claude-sonnet-5-5": "high",
       "anthropic/claude-opus-5-5": "medium",
       "anthropic/claude-fable-5-1": "low",
+      "anthropic/claude-fable-5-2": "low",
       "openai/gpt-6-luna": "low",
       "openai/gpt-6-sol": "medium",
       "openai/gpt-6.1-sol": "medium",
+      "openai/gpt-6.2-sol": "medium",
       "openai/gpt-6-astra": "low",
+      "openai/gpt-6.2-astra": "low",
+      "openai/gpt-6.1-terra": "medium",
       // Workers AI: 6 つとも low から。gemma は low を受け付けない（off / high だけ）ので、受け付ける最小の思考レベル high
       "workers-ai/@cf/openai/gpt-oss-120b": "low",
       "workers-ai/@cf/openai/gpt-oss-20b": "low",
@@ -322,6 +450,17 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
     }
     expect(supportedEfforts("anthropic/claude-fable-5-1")).not.toContain("off");
     expect(supportedEfforts("anthropic/claude-fable-5-1")).toContain("max");
+    // pi-ai 1.8.0 で足した版も同じ（fable-5-2 と 6.2 の astra は off 不可、6.2 の sol は off 不可、terra は luna と同じく off 可。sol・terra は minimal 不可）
+    expect(supportedEfforts("anthropic/claude-fable-5-2")).not.toContain("off");
+    expect(supportedEfforts("anthropic/claude-fable-5-2")).toContain("max");
+    expect(supportedEfforts("openai/gpt-6.2-astra")).not.toContain("off");
+    expect(supportedEfforts("openai/gpt-6.2-astra")).not.toContain("minimal");
+    expect(supportedEfforts("openai/gpt-6.2-sol")).not.toContain("off"); // 6.1-sol と同じ（6-sol だけ off 可）
+    expect(supportedEfforts("openai/gpt-6.1-terra")).toContain("off");
+    for (const id of ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra"]) {
+      expect(supportedEfforts(id), id).not.toContain("minimal");
+      expect(supportedEfforts(id), id).toContain("max");
+    }
     expect(supportedEfforts("openai/gpt-6-astra")).not.toContain("off");
     expect(supportedEfforts("openai/gpt-6-astra")).not.toContain("minimal");
     expect(supportedEfforts("openai/gpt-6-sol")).toContain("off");
@@ -493,6 +632,10 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     expect(piModelId("anthropic/claude-fable-5-1")).toBe("anthropic/claude-fable-5.1");
     expect(piModelId("openai/gpt-6-sol")).toBe("openai/gpt-6-sol");
     expect(piModelId("openai/gpt-6.1-sol")).toBe("openai/gpt-6.1-sol");
+    expect(piModelId("anthropic/claude-fable-5-2")).toBe("anthropic/claude-fable-5.2");
+    expect(piModelId("openai/gpt-6.2-sol")).toBe("openai/gpt-6.2-sol");
+    expect(piModelId("openai/gpt-6.2-astra")).toBe("openai/gpt-6.2-astra");
+    expect(piModelId("openai/gpt-6.1-terra")).toBe("openai/gpt-6.1-terra");
   });
 
   it("rovoModelIdOf: Pi の id（・カタログの id・rovo の id）から rovo の id に戻す。許可リストの全 id で往復する", () => {
@@ -502,6 +645,7 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
       expect(rovoModelIdOf(MODEL_CATALOG_IDS[id] as string), id).toBe(id);
     }
     expect(rovoModelIdOf("anthropic/claude-sonnet-5.5")).toBe("anthropic/claude-sonnet-5-5");
+    expect(rovoModelIdOf("anthropic/claude-fable-5.2")).toBe("anthropic/claude-fable-5-2");
     expect(rovoModelIdOf("anthropic/claude-opus-5")).toBeUndefined();
     expect(rovoModelIdOf("toString")).toBeUndefined();
     expect(rovoModelIdOf("__proto__")).toBeUndefined();
@@ -509,7 +653,7 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
 });
 
 describe("既定のモデルの順序（D10b）", () => {
-  it("順序は固定: Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。許可リストの全モデルを 1 回ずつ含む", () => {
+  it("順序は固定: Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。pi-ai 1.8.0 で足した 4 つ以外の全モデルを 1 回ずつ含む", () => {
     expect([...DEFAULT_MODEL_ORDER]).toEqual([
       "anthropic/claude-sonnet-5-5",
       "anthropic/claude-haiku-5-5",
@@ -525,7 +669,17 @@ describe("既定のモデルの順序（D10b）", () => {
       "openai/gpt-6-luna",
       "openai/gpt-6-astra",
     ]);
-    expect([...DEFAULT_MODEL_ORDER].sort()).toEqual([...ALLOWED_MODEL_IDS].sort());
+    // fable-5-2 は本番で実機を確かめたあと、別の変更で fable-5-1 の直前に入れる。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
+    const notInOrder = [
+      "anthropic/claude-fable-5-2",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.1-terra",
+    ];
+    for (const id of notInOrder) expect(DEFAULT_MODEL_ORDER, id).not.toContain(id);
+    expect([...DEFAULT_MODEL_ORDER].sort()).toEqual(
+      ALLOWED_MODEL_IDS.filter((id) => !notInOrder.includes(id)).sort(),
+    );
   });
 
   it("pickDefaultModel: 希望のモデルが使えればそれ。なければ順序の最初の使えるモデル。1 つも無ければ undefined", () => {

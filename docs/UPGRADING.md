@@ -50,3 +50,5 @@ If the agent deploy succeeded but the gateway deploy fails, keep the freeze on, 
 - **Claude Sonnet 5.5 and Opus 5.5 no longer accept the `off` thinking level.** In pi-ai 1.6.1 these models cannot turn thinking off. `task_start` with `effort: "off"` for them returns `invalid_input` (the message lists the usable levels), and an `off` entry for them in `MODEL_EFFORTS` is ignored, so they fall back to their default level (`high` for Sonnet, `medium` for Opus), which costs more than `off` did. Haiku 5.5 still accepts `off`.
 - **Gemma 4 (`workers-ai/@cf/google/gemma-4-26b-a4b-it`)** now accepts `off`, `minimal`, `low`, `medium` and `high`. Its default stays `high`.
 - The rovo model ids do not change. Internally, the agent now passes Claude models to `agents` under the catalog's dotted ids (for example `anthropic/claude-sonnet-5.5`), and Claude and OpenAI calls go through the AI binding's `run` instead of the AI Gateway universal endpoint.
+
+<!-- smoke: verified after the pi-ai 1.8 upgrade -->

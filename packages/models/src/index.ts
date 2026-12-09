@@ -25,10 +25,15 @@ export const MODEL_CATALOG_IDS: Readonly<Record<string, string>> = {
   "anthropic/claude-sonnet-5-5": "claude-sonnet-5-5",
   "anthropic/claude-opus-5-5": "claude-opus-5-5",
   "anthropic/claude-fable-5-1": "claude-fable-5-1",
+  // pi-ai 1.8.0 で足した 4 つ。単価・思考レベルはカタログから取る（手で書かない）。gpt-6.2-luna は入れない
+  "anthropic/claude-fable-5-2": "claude-fable-5-2",
   "openai/gpt-6-luna": "gpt-6-luna",
   "openai/gpt-6-sol": "gpt-6-sol",
   "openai/gpt-6.1-sol": "gpt-6.1-sol",
+  "openai/gpt-6.2-sol": "gpt-6.2-sol",
   "openai/gpt-6-astra": "gpt-6-astra",
+  "openai/gpt-6.2-astra": "gpt-6.2-astra",
+  "openai/gpt-6.1-terra": "gpt-6.1-terra",
   // Workers AI（D10b）。Workers の無料プランでも使えるものだけ（kimi-k2.7-code・glm-5.x・deepseek-v4 は有料プラン専用なので入れない）。
   // nemotron-3-120b-a12b は pi-ai 1.7.0 でカタログから消えたので外した。
   // カタログのキーは `workers-ai/@cf/...`（gateway カタログの "openai-completions"）。Pi（createAI）に渡す id は `@cf/...`（piModelId）。
@@ -81,6 +86,8 @@ export function rovoModelIdOf(id: string): string | undefined {
 
 /**
  * 既定のモデルを決める固定の順序（D10b）。Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。
+ * 許可リストの全モデルが載るわけではない。pi-ai 1.8.0 で足した claude-fable-5-2・gpt-6.2-sol・gpt-6.2-astra・gpt-6.1-terra は載せない
+ * （model で指定すれば選べ、AGENT_MODEL に書けばそれが既定になる。AGENT_MODEL が使えないときの代わりの候補には選ばれない。fable-5-2 は本番で実機を確かめたあと、別の変更で fable-5-1 の直前に入れる）。
  * 希望のモデル（AGENT_MODEL）が使えなければ、使えるモデルのうち、この順で最初のものを選ぶ。
  * Anthropic のキーが無いとき、またはキーが 1 つも無いときの既定が gpt-oss-120b になる。
  */
@@ -419,10 +426,16 @@ export const EFFORTS: Readonly<Record<string, Effort>> = {
   "anthropic/claude-sonnet-5-5": "high",
   "anthropic/claude-opus-5-5": "medium",
   "anthropic/claude-fable-5-1": "low",
+  // 新しい版は同系統の既存のモデルと同じ（fable-5-2 = fable-5-1、gpt-6.2-sol = gpt-6.1-sol、gpt-6.2-astra = gpt-6-astra）。
+  // gpt-6.1-terra は sol の半額の中位のモデルなので sol と同じ medium（luna は最安なので low）
+  "anthropic/claude-fable-5-2": "low",
   "openai/gpt-6-luna": "low",
   "openai/gpt-6-sol": "medium",
   "openai/gpt-6.1-sol": "medium",
+  "openai/gpt-6.2-sol": "medium",
   "openai/gpt-6-astra": "low",
+  "openai/gpt-6.2-astra": "low",
+  "openai/gpt-6.1-terra": "medium",
   // Workers AI: low から。gemma は high（pi-ai 1.3.0 の Workers AI のレジストリでは off / high だけで、low を受け付けなかった）
   "workers-ai/@cf/openai/gpt-oss-120b": "low",
   "workers-ai/@cf/openai/gpt-oss-20b": "low",

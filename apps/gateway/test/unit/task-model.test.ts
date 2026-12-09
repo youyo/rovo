@@ -104,6 +104,11 @@ describe("モデルごとの思考レベル（effort。gateway の解釈）", ()
     expect(effortOf({}, "openai/gpt-6-luna")).toBe("low");
     expect(effortOf({}, "openai/gpt-6-sol")).toBe("medium");
     expect(effortOf({}, "openai/gpt-6-astra")).toBe("low");
+    // pi-ai 1.8.0 で足したモデル（同系統の既存のモデルと同じ。terra は sol の半額なので sol と同じ medium）
+    expect(effortOf({}, "anthropic/claude-fable-5-2")).toBe("low");
+    expect(effortOf({}, "openai/gpt-6.2-sol")).toBe("medium");
+    expect(effortOf({}, "openai/gpt-6.2-astra")).toBe("low");
+    expect(effortOf({}, "openai/gpt-6.1-terra")).toBe("medium");
     expect(
       effortOf(
         { MODEL_EFFORTS: "anthropic/claude-sonnet-5-5=medium,anthropic/claude-haiku-5-5=off" },

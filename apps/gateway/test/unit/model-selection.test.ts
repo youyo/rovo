@@ -93,6 +93,8 @@ describe("候補の決め方", () => {
     expect(classOf(SONNET)).toBe("sonnet");
     expect(classOf(OPUS)).toBe("opus");
     expect(classOf(FABLE)).toBe("fable");
+    expect(classOf("anthropic/claude-fable-5-2")).toBe("fable");
+    expect(classOf("openai/gpt-6.2-sol")).toBeUndefined();
     expect(classOf("openai/gpt-6-sol")).toBeUndefined();
     expect(classOf("workers-ai/@cf/openai/gpt-oss-120b")).toBeUndefined();
     expect(classOf("anthropic/claude-mystery-1")).toBeUndefined();

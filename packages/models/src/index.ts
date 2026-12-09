@@ -86,8 +86,9 @@ export function rovoModelIdOf(id: string): string | undefined {
 
 /**
  * 既定のモデルを決める固定の順序（D10b）。Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。
- * 許可リストの全モデルが載るわけではない。pi-ai 1.8.0 で足した claude-fable-5-2・gpt-6.2-sol・gpt-6.2-astra・gpt-6.1-terra は載せない
- * （model で指定すれば選べ、AGENT_MODEL に書けばそれが既定になる。AGENT_MODEL が使えないときの代わりの候補には選ばれない。fable-5-2 は本番で実機を確かめたあと、別の変更で fable-5-1 の直前に入れる）。
+ * 許可リストの全モデルが載るわけではない。pi-ai 1.8.0 で足した gpt-6.2-sol・gpt-6.2-astra・gpt-6.1-terra は載せない
+ * （model で指定すれば選べ、AGENT_MODEL に書けばそれが既定になる。AGENT_MODEL が使えないときの代わりの候補には選ばれない）。
+ * claude-fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。
  * 希望のモデル（AGENT_MODEL）が使えなければ、使えるモデルのうち、この順で最初のものを選ぶ。
  * Anthropic のキーが無いとき、またはキーが 1 つも無いときの既定が gpt-oss-120b になる。
  */
@@ -95,6 +96,7 @@ export const DEFAULT_MODEL_ORDER: readonly string[] = [
   "anthropic/claude-sonnet-5-5",
   "anthropic/claude-haiku-5-5",
   "anthropic/claude-opus-5-5",
+  "anthropic/claude-fable-5-2",
   "anthropic/claude-fable-5-1",
   "workers-ai/@cf/openai/gpt-oss-120b",
   "workers-ai/@cf/openai/gpt-oss-20b",

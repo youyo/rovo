@@ -531,13 +531,16 @@ interface AuditRec {
 }
 const auditOf = async (taskId: string) =>
   (await testPost<{ records: AuditRec[] }>("/__test/audit", { task_id: taskId })).records;
+/** api.github.com 用の読み取り専用 token（kind が api_read_*）。発行・失効は監査ログだけに出す（acceptance 16 で数えない） */
+const isApiReadKind = (kind: string | undefined) => (kind ?? "").startsWith("api_read_");
 /**
  * 二重化する監査イベント（TaskDO の events にも type "audit" の固定コードで積むもの）。
  * credential_revoke_given_up は setup_failure のときだけ（他は既存の warning: token_revoke_failed が events 側）。
+ * 読み取り専用 token（api_read_*）の credential_issued / credential_revoked は監査ログだけなので除く。
  */
-const isDual = (a: { event: string; reason?: string }) =>
-  a.event === "credential_issued" ||
-  a.event === "credential_revoked" ||
+const isDual = (a: { event: string; reason?: string; kind?: string }) =>
+  ((a.event === "credential_issued" || a.event === "credential_revoked") &&
+    !isApiReadKind(a.kind)) ||
   a.event === "delivery_given_up" ||
   (a.event === "credential_revoke_given_up" && a.reason === "setup_failure");
 
@@ -744,6 +747,16 @@ describe("Gateway → Agent → 実コンテナ の通し（Phase 3）", () => {
     for (const e of auditEvents) {
       expect(Object.keys(e.payload).every((k) => k === "code" || k === "kind")).toBe(true);
     }
+    // 読み取り専用 token（api_read_*）の発行・失効は監査ログにだけ出て、events の audit には出ない
+    expect(audits.filter((a) => isApiReadKind(a.kind)).map((a) => `${a.event}:${a.kind}`)).toEqual(
+      expect.arrayContaining([
+        "credential_issued:api_read_start",
+        "credential_revoked:api_read_start",
+      ]),
+    );
+    expect(auditEvents.some((e) => isApiReadKind(e.payload.kind as string | undefined))).toBe(
+      false,
+    );
     // 二重化した監査ログの件数と、events の audit の件数が合う（acceptance 16）
     expect(audits.filter(isDual).length).toBe(auditEvents.length);
     // 発行したトークンの値は、監査ログにも events にも出ない

@@ -683,7 +683,10 @@ describe("exec", () => {
   it("偽装の前提の確認: comm に改行と ') Z' を書くと、stat の 1 行目が \"N (x) Z\" で終わる", async () => {
     const c = client("comm-forge-premise");
     await c.ensureReady(specFor("comm-forge-premise"));
-    const js = `const fs=require("fs");fs.writeFileSync("/proc/self/comm","x) Z\\nfoo");process.stdout.write(fs.readFileSync("/proc/self/stat","utf8"))`;
+    // stat は reaper と同じく「別のプロセス」から読む（子の cat に読ませる）。自分で /proc/self/stat を読むと、
+    // amd64 のイメージを arm64 の Docker で qemu-user のエミュレーションで動かしたとき、qemu が自分の stat だけを
+    // 偽の内容（comm は実行ファイル名・state などは 0）で返すため、カーネルの実際の内容を確かめられない。
+    const js = `const fs=require("fs");fs.writeFileSync("/proc/self/comm","x) Z\\nfoo");process.stdout.write(require("child_process").execFileSync("cat",["/proc/"+process.pid+"/stat"]))`;
     const r = await c.exec(["node", "-e", js]);
     expect(r.stdout.split("\n")[0]).toMatch(/^\d+ \(x\) Z$/);
   });

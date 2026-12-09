@@ -95,11 +95,35 @@ export type ModelEnv = Partial<ProviderKeysEnv> & {
   AUTO_MODEL_CANDIDATES?: string;
 };
 
-/** プロバイダーのキーが登録されているか。keys が undefined（判定できない・未設定）なら従来どおり使える扱い。Workers AI はキー不要。 */
+/**
+ * 鍵を判定できないときに使えない側に倒すプロバイダー（決裁 04）。Google は AI Gateway の google-ai-studio の
+ * BYOK が無いと呼べない（Unified API の鍵の代わりが無い）ので、登録を確かめられたときだけ使う。
+ */
+const KEY_REQUIRED: ReadonlySet<ModelProvider> = new Set<ModelProvider>(["google"]);
+
+/**
+ * プロバイダーのキーが登録されているか。keys が undefined（判定できない・未設定）なら従来どおり使える扱い
+ * （KEY_REQUIRED のプロバイダーは使えない扱い）。Workers AI はキー不要。
+ */
 function hasKey(modelId: string, keys: ReadonlySet<ModelProvider> | undefined): boolean {
   const provider = providerOf(modelId);
-  if (provider === undefined || provider === "workers-ai" || keys === undefined) return true;
+  if (provider === undefined || provider === "workers-ai") return true;
+  if (keys === undefined) return !KEY_REQUIRED.has(provider);
   return keys.has(provider);
+}
+
+/** 鍵が無い・判定できないと models_list に出さないモデル（KEY_REQUIRED のプロバイダーで、使えないもの） */
+function hiddenWithoutKey(modelId: string, keys: ReadonlySet<ModelProvider> | undefined): boolean {
+  const provider = providerOf(modelId);
+  return provider !== undefined && KEY_REQUIRED.has(provider) && !hasKey(modelId, keys);
+}
+
+/** 鍵が無いときの model_unavailable の理由（Google はスラッグで案内する。トークンや鍵は出さない） */
+function keyHint(modelId: string): string {
+  const provider = providerOf(modelId);
+  if (provider === "google")
+    return "no google-ai-studio key is registered (or it cannot be confirmed)";
+  return `no ${provider ?? "the model's provider"} key is registered`;
 }
 
 /** 登録済みのキー（default alias）を読む。KV が無い構成（Unit の部分的な env など）は判定できない扱い。 */
@@ -139,14 +163,16 @@ export async function resolveModel(
   const keys = await keysOf(env, deps);
   if (requested !== undefined) {
     if (hasKey(requested, keys)) return { ok: true, model: requested };
-    const provider = providerOf(requested) ?? "the model's provider";
     return {
       ok: false,
       code: "model_unavailable",
-      message: `model: "${requested}" is unavailable because no ${provider} key is registered in AI Gateway (BYOK). Call models_list for the models you can use (available: true), or register the key (alias: default) in the gateway's Provider Keys`,
+      message: `model: "${requested}" is unavailable because ${keyHint(requested)} in AI Gateway (BYOK). Call models_list for the models you can use (available: true), or register the key (alias: default) in the gateway's Provider Keys`,
     };
   }
-  if (keys === undefined) return { ok: true, model: defaultModelOf(env) };
+  // 判定できないときは従来どおり AGENT_MODEL（鍵が必須のプロバイダーなら、下の固定の順序で選ぶ）
+  if (keys === undefined && hasKey(defaultModelOf(env), keys)) {
+    return { ok: true, model: defaultModelOf(env) };
+  }
   const model = defaultAmong(
     env,
     allowed.filter((id) => hasKey(id, keys)),
@@ -170,7 +196,7 @@ export async function listModels(env: ModelEnv, deps?: ProviderKeysDeps): Promis
   const keys = await keysOf(env, deps);
   const ids = agentModelsOf(env);
   const def =
-    keys === undefined
+    keys === undefined && hasKey(defaultModelOf(env), keys)
       ? defaultModelOf(env)
       : defaultAmong(
           env,
@@ -179,7 +205,7 @@ export async function listModels(env: ModelEnv, deps?: ProviderKeysDeps): Promis
   const out: ModelListing[] = [];
   for (const id of ids) {
     const info = modelInfo(id);
-    if (!info) continue;
+    if (!info || hiddenWithoutKey(id, keys)) continue;
     const available = hasKey(id, keys);
     out.push({
       id,

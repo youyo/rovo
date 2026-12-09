@@ -25,7 +25,10 @@ const ENV_KEYS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "AI_GATEWAY_I
 const saved = new Map<string, string | undefined>();
 let restore: (() => void) | undefined;
 
-async function finished(configured: boolean) {
+/** タスクの表を書き換える（使ったモデルの差し替え）。終端より前に流す */
+type Prep = (sql: SqlStorage) => void;
+
+async function finished(configured: boolean, prep?: Prep) {
   const uid = newUserId();
   const user = userStub(uid);
   const r = await user.reserve("k", FP);
@@ -39,6 +42,7 @@ async function finished(configured: boolean) {
   const clock = { t: Date.now() };
   await stub.advance();
   await agent.setUsage(3, { modelCalls: 4 } as never);
+  if (prep) await runInDurableObject(stub, (_i, s) => prep(s.storage.sql));
   await runInDurableObject(stub, (i) => {
     const t = i as unknown as {
       now: () => number;
@@ -294,3 +298,50 @@ function baseOf(stub: ReturnType<typeof taskStub>) {
         | null,
   );
 }
+
+// 決裁 04: 出典ごとの「ログの cost で確定してよいか」の印。Gemini（google の出典）は false。
+// 1 つのタスクで信頼しないモデルを使ったら（ワーカー・レビューのどちらでも）、ログで確定せず見積もりのまま。
+describe("ログの確定を信頼しないモデル（Gemini）を使ったタスク", () => {
+  const GEMINI = "google/gemini-4-hydrogen";
+
+  it("ワーカーのモデルが Gemini: ログを問い合わせず、見積もりのまま。アラームも残らない", async () => {
+    const { user, id, stub, calls, results, clock } = await finished(true, (sql) => {
+      sql.exec("UPDATE task SET model = ? WHERE singleton = 1", GEMINI);
+    });
+    results.push({ state: "confirmed", micro: 2_500_000 });
+    for (const step of [2, 10, 60, 6 * 60]) {
+      clock.t += step * MIN;
+      await runDurableObjectAlarm(stub);
+    }
+    expect(calls).toHaveLength(0);
+    expect(await budget(user, id)).toEqual({ settled_micro: 3_000_000, cost_source: "estimate" });
+    expect(await alarm(stub)).toBeNull();
+  });
+
+  it("worker_review のレビューのモデルが Gemini（ワーカーは sonnet）: 確定しない", async () => {
+    const { user, id, stub, calls, results, clock } = await finished(true, (sql) => {
+      sql.exec(
+        "INSERT INTO worker_review (singleton, review_model, review_commands, review_fix_rounds) VALUES (1, ?, '[]', 0)",
+        GEMINI,
+      );
+    });
+    results.push({ state: "confirmed", micro: 2_500_000 });
+    clock.t += 7 * 60 * MIN;
+    await runDurableObjectAlarm(stub);
+    expect(calls).toHaveLength(0);
+    expect(await budget(user, id)).toEqual({ settled_micro: 3_000_000, cost_source: "estimate" });
+  });
+
+  it("終端の後に信頼しないモデルが混ざった（確定の予約の後）: 確定の時刻が来ても問い合わせずに終える", async () => {
+    const { user, id, stub, calls, results, clock } = await finished(true);
+    await runInDurableObject(stub, (_i, s) => {
+      s.storage.sql.exec("UPDATE task SET model = ? WHERE singleton = 1", GEMINI);
+    });
+    results.push({ state: "confirmed", micro: 2_500_000 });
+    clock.t += 2 * MIN;
+    await runDurableObjectAlarm(stub);
+    expect(calls).toHaveLength(0);
+    expect(await budget(user, id)).toEqual({ settled_micro: 3_000_000, cost_source: "estimate" });
+    expect((await linkRow(stub)).reconcile_done).toBe(1);
+  });
+});

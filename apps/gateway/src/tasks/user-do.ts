@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { ChecksDto } from "@rovo/dashboard-contract";
+import { gatewayLogCostTrusted } from "@rovo/models";
 import type { AgentRpc, ConsultRequest, ConsultResult } from "../agent/contract";
 import { auditFromWorker } from "../audit-sink";
 import { isUserIdAllowed, loadAllowRules } from "../auth/allowlist";
@@ -2148,6 +2149,11 @@ export class UserDO extends DurableObject<Env> {
    */
   private scheduleConsultReconcile(consultId: string, detail?: ConsultSettleDetail): void {
     if (!gatewayCostConfigured(this.env) || detail?.reconcile === false) return;
+    // ログの cost を信頼しないモデル（決裁 04。Gemini）の consult は確定しない（索引の行のモデルで見る。行が無ければ従来どおり）
+    const model = this.ctx.storage.sql
+      .exec<{ model: string }>("SELECT model FROM consult_log WHERE consult_id = ?", consultId)
+      .toArray()[0]?.model;
+    if (model !== undefined && !gatewayLogCostTrusted(model)) return;
     const calls = detail?.modelCalls;
     const web = detail?.webMicro;
     this.ctx.storage.sql.exec(

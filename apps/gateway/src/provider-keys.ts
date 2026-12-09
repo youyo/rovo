@@ -27,7 +27,15 @@ const PER_PAGE = 100;
 const MAX_PAGES = 5;
 const FETCH_TIMEOUT_MS = 3000;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const KEYED_PROVIDERS: readonly ModelProvider[] = ["anthropic", "openai"];
+/**
+ * キーが要るプロバイダーと、AI Gateway の Provider Keys の provider_slug。
+ * Google（Gemini）は provider-native の google-ai-studio で呼ぶので、そのスラッグのキーだけを見る（決裁 04）
+ */
+const KEYED_PROVIDER_SLUGS: Readonly<Partial<Record<ModelProvider, string>>> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  google: "google-ai-studio",
+};
 
 export type ProviderKeysEnv = {
   ENVIRONMENT?: string;
@@ -118,7 +126,11 @@ async function fetchProviders(
 }
 
 function toSet(providers: readonly string[]): ReadonlySet<ModelProvider> {
-  return new Set(KEYED_PROVIDERS.filter((p) => providers.includes(p)));
+  return new Set(
+    (Object.entries(KEYED_PROVIDER_SLUGS) as [ModelProvider, string][])
+      .filter(([, slug]) => providers.includes(slug))
+      .map(([p]) => p),
+  );
 }
 
 /**

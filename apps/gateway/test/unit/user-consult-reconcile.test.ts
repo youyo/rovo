@@ -365,3 +365,36 @@ describe("UserDO: consult の費用の確定", () => {
     expect(await plan(stub, id)).toMatchObject({ done: 1 });
   });
 });
+
+// 決裁 04: ログの cost を信頼しないモデル（Gemini）の consult は、ログで確定しない（見積もり・実費のまま）
+describe("UserDO: ログの確定を信頼しないモデル（Gemini）の consult", () => {
+  const GEMINI = "google/gemini-4-hydrogen";
+
+  it("精算しても確定の予定を作らず、時刻が来ても問い合わせない", async () => {
+    const { uid, stub, calls, results, clock } = await setup();
+    const id = newConsultId();
+    await stub.reserveConsult(id, GEMINI, { id: uid, login: "alice" });
+    expect(await stub.settleConsult(id, 0.1, false)).toEqual({ ok: true, applied: true });
+    expect(await plan(stub, id)).toBeUndefined();
+    results.push({ state: "confirmed", micro: 50_000 });
+    clock.t += 24 * 60 * MIN;
+    await fire(stub);
+    expect(calls).toHaveLength(0);
+    expect(await budget(stub, id)).toMatchObject({
+      settled_micro: 100_000,
+      cost_source: "estimate",
+    });
+  });
+
+  it("期限切れで閉じた Gemini の consult も予定を作らない。同じ UserDO の sonnet の consult は従来どおり", async () => {
+    const { uid, stub, clock } = await setup();
+    const gem = newConsultId(T0);
+    await stub.reserveConsult(gem, GEMINI, { id: uid, login: "alice" });
+    clock.t = T0 + 11 * MIN;
+    await fire(stub);
+    expect(await budget(stub, gem)).toMatchObject({ settled_estimated: 1 });
+    expect(await plan(stub, gem)).toBeUndefined();
+    const son = await settled(stub, uid, 0.1);
+    expect(await plan(stub, son)).toMatchObject({ attempt: 0, done: 0 });
+  });
+});

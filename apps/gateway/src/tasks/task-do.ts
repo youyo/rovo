@@ -7,7 +7,7 @@ import {
   type CommandProgressEvent,
 } from "@rovo/audit";
 import { LIMITS, STRUCTURED_EVENT_TYPES } from "@rovo/dashboard-contract";
-import { type Effort, isSandboxPromotionReason } from "@rovo/models";
+import { type Effort, gatewayLogCostTrusted, isSandboxPromotionReason } from "@rovo/models";
 import type { z } from "zod";
 import { count, depsCacheStatus, depsMissReason, mapAgentEvent } from "../agent/agent-events";
 import type {
@@ -3849,14 +3849,28 @@ export class TaskDO extends DurableObject<Env> {
     ) {
       await this.userStub(row.owner_id).finishTask(row.id, link.usage_seq, link.usage_micro);
       this.ctx.storage.sql.exec("UPDATE agent_link SET finished = 1 WHERE singleton = 1");
-      // 設定が揃っている環境だけ、AI Gateway のログによる費用の確定を予約する（alarm で 2 分後から）
-      if (gatewayCostConfigured(this.env)) {
+      // 設定が揃っている環境だけ、AI Gateway のログによる費用の確定を予約する（alarm で 2 分後から）。
+      // ログの cost を信頼しないモデル（決裁 04。Gemini）を使ったタスクは予約しない（見積もりのまま）
+      if (gatewayCostConfigured(this.env) && this.usedModelsLogTrusted(row)) {
         this.ctx.storage.sql.exec(
           "UPDATE agent_link SET reconcile_base = ? WHERE singleton = 1 AND reconcile_base IS NULL",
           this.now(),
         );
       }
     }
+  }
+
+  /**
+   * このタスクで使った（使う）モデルが、どれも AI Gateway のログの cost で確定してよいモデルか（決裁 04）。
+   * ワーカー（task.model。NULL は既定のモデル）・worker_review と task_review のレビューのモデルを見る。1 つでも false なら false
+   */
+  private usedModelsLogTrusted(row: TaskRow): boolean {
+    const models = [
+      row.model ?? defaultModelOf(this.env),
+      this.getWorkerReview()?.review_model,
+      this.getReview()?.review_model,
+    ].filter((m): m is string => m !== undefined);
+    return models.every((m) => gatewayLogCostTrusted(m));
   }
 
   /** AI Gateway のログから費用を読む（テストで差し替える）。 */
@@ -3883,6 +3897,11 @@ export class TaskDO extends DurableObject<Env> {
     const row = this.getRow();
     const due = this.reconcileDueAt(link);
     if (!link || !row || due === undefined || this.now() < due) return;
+    if (!this.usedModelsLogTrusted(row)) {
+      // 予約の後に信頼しないモデルが混ざった（レビューなど）: 問い合わせずに見積もりのまま終える
+      this.ctx.storage.sql.exec("UPDATE agent_link SET reconcile_done = 1 WHERE singleton = 1");
+      return;
+    }
     let result: GatewayCostResult;
     try {
       result = await this.gatewayCost(row.id, link.model_calls);

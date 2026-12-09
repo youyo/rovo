@@ -276,3 +276,128 @@ describe("consult", () => {
     expect(a.requests.map((r) => r.model)).toEqual([OSS20, OSS120]);
   });
 });
+
+// 決裁 04: Google（Gemini）は鍵が必須。AI Gateway の Provider Keys の google-ai-studio（alias default）が無い・
+// 判定できない環境では使えない側に倒す（models_list に出さず、task_start と consult は断る）。
+describe("Google（Gemini）: google-ai-studio の鍵が必須", () => {
+  const GEMINI = "google/gemini-4-hydrogen";
+  const CARBON = "google/gemini-4-carbon";
+  const WITH_GEMINI = `${ALL_MODELS},${GEMINI},${CARBON}`;
+
+  it("google-ai-studio の default キーがあれば models_list に出て available（provider は google・tool_calling・effort low）", async () => {
+    const models = await listModels(setup({ AGENT_MODELS: WITH_GEMINI }), {
+      fetch: keysFetch(["anthropic", "google-ai-studio"]).fn,
+    });
+    const by = Object.fromEntries(models.map((m) => [m.id, m]));
+    expect(by[GEMINI]).toMatchObject({
+      provider: "google",
+      api: "google-generative-ai",
+      available: true,
+      tool_calling: true,
+      effort: "low",
+      default: false,
+    });
+    expect(by[GEMINI]).not.toHaveProperty("unavailable_reason");
+    expect(by[CARBON]).toMatchObject({ available: true });
+  });
+
+  it("鍵が無い・判定できない（API の失敗・トークン未設定）・KV が無いときは models_list に出さない。ほかのモデルは従来どおり", async () => {
+    for (const [e, f] of [
+      [setup({ AGENT_MODELS: WITH_GEMINI }), keysFetch(["anthropic", "openai"])],
+      [setup({ AGENT_MODELS: WITH_GEMINI }), keysFetch("fail")],
+      [
+        setup({ AGENT_MODELS: WITH_GEMINI, CLOUDFLARE_API_TOKEN: "" }),
+        keysFetch(["google-ai-studio"]),
+      ],
+      [setup({ AGENT_MODELS: WITH_GEMINI, OAUTH_KV: undefined }), keysFetch(["google-ai-studio"])],
+    ] as const) {
+      const models = await listModels(e, { fetch: f.fn });
+      const ids = models.map((m) => m.id);
+      expect(ids).not.toContain(GEMINI);
+      expect(ids).not.toContain(CARBON);
+      expect(ids).toContain(SONNET);
+      expect(models.filter((m) => m.default).map((m) => m.id)).toEqual([SONNET]);
+    }
+  });
+
+  it("google のスラッグ以外（google-vertex-ai など）では使えない", async () => {
+    const models = await listModels(setup({ AGENT_MODELS: WITH_GEMINI }), {
+      fetch: keysFetch(["google-vertex-ai", "google"]).fn,
+    });
+    expect(models.map((m) => m.id)).not.toContain(GEMINI);
+  });
+
+  it("resolveModel: 鍵が無い・判定できないときに指定すると model_unavailable。あれば通す", async () => {
+    for (const f of [keysFetch([]), keysFetch(["anthropic"]), keysFetch("fail")]) {
+      const r = await resolveModel(setup({ AGENT_MODELS: WITH_GEMINI }), GEMINI, { fetch: f.fn });
+      expect(r).toMatchObject({ ok: false, code: "model_unavailable" });
+      if (!r.ok) expect(r.message).toContain("google-ai-studio");
+    }
+    const noToken = await resolveModel(
+      setup({ AGENT_MODELS: WITH_GEMINI, CLOUDFLARE_API_TOKEN: "" }),
+      GEMINI,
+      { fetch: keysFetch(["google-ai-studio"]).fn },
+    );
+    expect(noToken).toMatchObject({ ok: false, code: "model_unavailable" });
+    expect(
+      await resolveModel(setup({ AGENT_MODELS: WITH_GEMINI }), GEMINI, {
+        fetch: keysFetch(["google-ai-studio"]).fn,
+      }),
+    ).toEqual({ ok: true, model: GEMINI });
+  });
+
+  it("AGENT_MODEL が Gemini でも、鍵を判定できなければ省略時の既定にしない（固定の順序で選ぶ）", async () => {
+    const e = setup({ AGENT_MODELS: WITH_GEMINI, AGENT_MODEL: GEMINI });
+    expect(await resolveModel(e, undefined, { fetch: keysFetch("fail").fn })).toEqual({
+      ok: true,
+      model: SONNET,
+    });
+    const listed = await listModels(setup({ AGENT_MODELS: WITH_GEMINI, AGENT_MODEL: GEMINI }), {
+      fetch: keysFetch("fail").fn,
+    });
+    expect(listed.filter((m) => m.default).map((m) => m.id)).toEqual([SONNET]);
+    // 鍵があれば AGENT_MODEL のまま
+    expect(
+      await resolveModel(setup({ AGENT_MODELS: WITH_GEMINI, AGENT_MODEL: GEMINI }), undefined, {
+        fetch: keysFetch(["google-ai-studio"]).fn,
+      }),
+    ).toEqual({ ok: true, model: GEMINI });
+  });
+
+  it("task_start: 鍵が無ければ Gemini は model_unavailable。予約もしない", async () => {
+    const p = principal();
+    const svc = createTaskService(setup({ AGENT_MODELS: WITH_GEMINI }), undefined, {
+      fetch: keysFetch(["anthropic"]).fn,
+    });
+    const r = await svc.start(
+      p,
+      { ...taskInput, model: GEMINI },
+      { repositoryId: 4242, installationId: 77 },
+    );
+    expect(r).toMatchObject({ ok: false, error: { code: "model_unavailable" } });
+    expect((await userStub(p.githubUserId).budgetStatus()).reserved_usd).toBe(0);
+  });
+
+  it("consult: 鍵が無ければ Gemini は model_unavailable。予約も AgentDO 呼び出しもしない", async () => {
+    const requests: ConsultRequest[] = [];
+    const svc = consultServiceWith(
+      setup({ AGENT_MODELS: WITH_GEMINI }),
+      () => ({
+        consult: async (req: ConsultRequest): Promise<ConsultResult> => {
+          requests.push(req);
+          throw new Error("must not be called");
+        },
+      }),
+      {},
+      { fetch: keysFetch(["anthropic", "openai"]).fn },
+    );
+    const p = principal();
+    const r = await svc.consult(p, {
+      messages: [{ role: "user", content: "How?" }],
+      model: GEMINI,
+    });
+    expect(r).toMatchObject({ ok: false, error: { code: "model_unavailable" } });
+    expect(requests).toHaveLength(0);
+    expect((await userStub(p.githubUserId).budgetStatus()).reserved_usd).toBe(0);
+  });
+});

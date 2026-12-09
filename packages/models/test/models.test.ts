@@ -653,11 +653,12 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
 });
 
 describe("既定のモデルの順序（D10b）", () => {
-  it("順序は固定: Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。pi-ai 1.8.0 で足した 4 つ以外の全モデルを 1 回ずつ含む", () => {
+  it("順序は固定: Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。pi-ai 1.8.0 で足した GPT の 3 つ以外の全モデルを 1 回ずつ含む", () => {
     expect([...DEFAULT_MODEL_ORDER]).toEqual([
       "anthropic/claude-sonnet-5-5",
       "anthropic/claude-haiku-5-5",
       "anthropic/claude-opus-5-5",
+      "anthropic/claude-fable-5-2",
       "anthropic/claude-fable-5-1",
       "workers-ai/@cf/openai/gpt-oss-120b",
       "workers-ai/@cf/openai/gpt-oss-20b",
@@ -669,13 +670,8 @@ describe("既定のモデルの順序（D10b）", () => {
       "openai/gpt-6-luna",
       "openai/gpt-6-astra",
     ]);
-    // fable-5-2 は本番で実機を確かめたあと、別の変更で fable-5-1 の直前に入れる。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
-    const notInOrder = [
-      "anthropic/claude-fable-5-2",
-      "openai/gpt-6.2-sol",
-      "openai/gpt-6.2-astra",
-      "openai/gpt-6.1-terra",
-    ];
+    // fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
+    const notInOrder = ["openai/gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.1-terra"];
     for (const id of notInOrder) expect(DEFAULT_MODEL_ORDER, id).not.toContain(id);
     expect([...DEFAULT_MODEL_ORDER].sort()).toEqual(
       ALLOWED_MODEL_IDS.filter((id) => !notInOrder.includes(id)).sort(),

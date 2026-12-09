@@ -1,3 +1,4 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ScriptStep } from "../pi/scripted-provider";
 import type { SandboxPort } from "../sandbox-port";
 import type { SandboxToolsFactory } from "../tools/types";
@@ -66,6 +67,8 @@ export interface AgentTestOverrides {
     toolNames?: string[];
     /** transcript の assistant ごとの content のブロックの種類 */
     assistantBlocks?: string[][];
+    /** transcript の assistant のメッセージ（複製） */
+    assistantMessages?: AssistantMessage[];
   }) => void;
 }
 

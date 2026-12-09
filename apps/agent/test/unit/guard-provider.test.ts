@@ -328,6 +328,26 @@ describe("capOutputTokens: budget 方式の thinking", () => {
   });
 });
 
+describe("capOutputTokens: Gemini（@google/genai の params の config.maxOutputTokens）", () => {
+  it("config.maxOutputTokens が上限を超えたら下げる。ほかの config は残し、元のオブジェクトは書き換えない", () => {
+    const p = {
+      model: "gemini-4-hydrogen",
+      contents: [],
+      config: { maxOutputTokens: 9_999, thinkingConfig: { thinkingLevel: "LOW" } },
+    };
+    const out = capOutputTokens(p, 300) as typeof p;
+    expect(out.config).toEqual({ maxOutputTokens: 300, thinkingConfig: { thinkingLevel: "LOW" } });
+    expect(p.config.maxOutputTokens).toBe(9_999);
+  });
+
+  it("上限以下・config の無い payload は触らない（同じオブジェクト）", () => {
+    const a = { model: "x", config: { maxOutputTokens: 200 } };
+    expect(capOutputTokens(a, 300)).toBe(a);
+    const b = { model: "x", contents: [] };
+    expect(capOutputTokens(b, 300)).toBe(b);
+  });
+});
+
 describe("guardProvider の単価の上書き", () => {
   /** 上流が受け取った model.cost と、返した usage.cost を記録する fake */
   async function seenCost(model: Model<Api>) {

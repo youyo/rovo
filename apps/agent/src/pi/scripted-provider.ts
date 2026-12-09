@@ -11,6 +11,8 @@ import {
 export interface ScriptToolCall {
   name: string;
   arguments: Record<string, unknown>;
+  /** tool call に付ける thoughtSignature（Gemini の thought_signature。transcript に残るかの確認用） */
+  thoughtSignature?: string;
 }
 
 /** 台本の 1 ターン。モデルが 1 回返す応答（テキストと、任意でツール呼び出し 1 件）。 */
@@ -39,6 +41,8 @@ export interface ScriptStep {
   stopReason?: "length";
   /** 応答を返すまでの待ち（ms）。呼び出しの途中で cancel されるケースの再現用。abort しても応答は返る（usage が後から増える）。 */
   delayMs?: number;
+  /** 応答の message の api・provider・model（別のプロバイダーの応答の形を transcript に残す確認用。既定は scripted） */
+  as?: { api: string; provider: string; model: string };
 }
 
 export const SCRIPTED_PROVIDER_ID = "scripted";
@@ -152,6 +156,8 @@ export function createScriptedProvider(
     toolNames?: string[];
     /** transcript の assistant ごとの content のブロックの種類 */
     assistantBlocks?: string[][];
+    /** transcript の assistant のメッセージ（複製） */
+    assistantMessages?: AssistantMessage[];
   }) => void,
 ): Provider {
   const stream = (
@@ -175,6 +181,9 @@ export function createScriptedProvider(
       toolNames: toolNamesOf(context),
       assistantBlocks: context.messages.flatMap((m) =>
         m.role === "assistant" ? [m.content.map((c) => c.type)] : [],
+      ),
+      assistantMessages: context.messages.flatMap((m) =>
+        m.role === "assistant" ? [structuredClone(m) as AssistantMessage] : [],
       ),
     });
     const turn = context.messages.filter((m) => m.role === "assistant").length;
@@ -220,14 +229,15 @@ export function createScriptedProvider(
         id: calls.length > 1 ? `call_${turn}_${i}` : `call_${turn}`,
         name: c.name,
         arguments: c.arguments as ToolCall["arguments"],
+        ...(c.thoughtSignature !== undefined ? { thoughtSignature: c.thoughtSignature } : {}),
       });
     });
     const message: AssistantMessage = {
       role: "assistant",
       content,
-      api: "scripted",
-      provider: SCRIPTED_PROVIDER_ID,
-      model: SCRIPTED_MODEL_ID,
+      api: step.as?.api ?? "scripted",
+      provider: step.as?.provider ?? SCRIPTED_PROVIDER_ID,
+      model: step.as?.model ?? SCRIPTED_MODEL_ID,
       usage,
       stopReason: step.stopReason ?? (toolCall ? "toolUse" : "stop"),
       timestamp: Date.now(),

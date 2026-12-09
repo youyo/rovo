@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { ConsultRequest, ConsultResult } from "../../src/agent/contract";
-import { listModels, resolveModel } from "../../src/models";
+import { autoCandidates, listModels, resolveModel } from "../../src/models";
 import { createTaskService, type Principal } from "../../src/tasks/service";
 import { consultServiceWith } from "../support/consult-agent";
 import { fakeAgent, newUserId, userStub } from "./helpers";
@@ -362,6 +362,25 @@ describe("Google（Gemini）: google-ai-studio の鍵が必須", () => {
         fetch: keysFetch(["google-ai-studio"]).fn,
       }),
     ).toEqual({ ok: true, model: GEMINI });
+  });
+
+  it("自動選択（Clef）の候補に入らない: AGENT_MODELS に 3 つあり鍵もある。既定の候補でも、AUTO_MODEL_CANDIDATES に書いても", async () => {
+    const ALL_GEMINI = `${WITH_GEMINI},google/gemini-4-neon`;
+    const keys = keysFetch(["anthropic", "openai", "google-ai-studio"]);
+    // 鍵があり、Gemini が使える状態であることの前提
+    const listed = await listModels(setup({ AGENT_MODELS: ALL_GEMINI }), { fetch: keys.fn });
+    expect(listed.filter((m) => m.provider === "google" && m.available)).toHaveLength(3);
+    for (const candidates of [
+      undefined,
+      `google/gemini-4-carbon,google/gemini-4-neon,google/gemini-4-hydrogen,${HAIKU},${SONNET}`,
+    ]) {
+      const got = await autoCandidates(
+        setup({ AGENT_MODELS: ALL_GEMINI, AUTO_MODEL_CANDIDATES: candidates }),
+        { fetch: keys.fn },
+      );
+      expect(got.map((c) => c.id).filter((id) => id.startsWith("google/"))).toEqual([]);
+      expect(got.map((c) => c.id)).toContain(SONNET);
+    }
   });
 
   it("task_start: 鍵が無ければ Gemini は model_unavailable。予約もしない", async () => {

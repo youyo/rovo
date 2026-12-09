@@ -4,6 +4,7 @@ import {
   ALLOWED_MODEL_IDS,
   type Effort,
   isEffort,
+  modelInfo,
   piModelId,
   providerOf,
   rovoModelIdOf,
@@ -11,7 +12,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { modelEffort, reasoningFor } from "../../src/agent/config";
 import { createModelAccess, sessionModelRef } from "../../src/agent/model-access";
-import { guardProvider } from "../../src/pi/guard-provider";
+import { guardProvider, withPriceOverride } from "../../src/pi/guard-provider";
 import { openObject } from "../../src/pi/schema";
 
 // D10b: Workers AI のモデルが、AI バインディング（env.AI.run）経由で、tool calling と思考レベルつきで動くことを確かめる。
@@ -28,6 +29,8 @@ function sse(chunks: unknown[]): Response {
 
 function fakeAI(response: () => Response) {
   const calls: RunCall[] = [];
+  /** AI.gateway(id).run（provider-native。Gemini の経路）に届いた呼び出し */
+  const gatewayCalls: { gatewayId: string; data: Record<string, unknown> }[] = [];
   const binding = {
     run: async (
       model: string,
@@ -38,8 +41,14 @@ function fakeAI(response: () => Response) {
       return response();
     },
     aiGatewayLogId: null,
+    gateway: (gatewayId: string) => ({
+      run: async (data: Record<string, unknown>) => {
+        gatewayCalls.push({ gatewayId, data });
+        return response();
+      },
+    }),
   };
-  return { binding, calls };
+  return { binding, calls, gatewayCalls };
 }
 
 // stream_options.include_usage の形: 最後に choices が空で usage だけのチャンクが来る（agents の Workers AI 用の正規化が読む）
@@ -106,8 +115,8 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
     });
 
   for (const id of ALLOWED_MODEL_IDS) {
-    it(`${id}: model() が投げず、id は Pi の id で、rovo の id に戻せる。registry でも引ける。/run にカタログの id で届く`, async () => {
-      const { binding, calls } = fakeAI(failing);
+    it(`${id}: model() が投げず、id は Pi の id で、rovo の id に戻せる。registry でも引ける。/run にカタログの id で届く（Gemini は gateway の google-ai-studio に届く）`, async () => {
+      const { binding, calls, gatewayCalls } = fakeAI(failing);
       const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
       const model = access.model(id);
       expect(model.id).toBe(piModelId(id));
@@ -121,6 +130,18 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
       expect(models.getModel(ref.provider, ref.id)?.id).toBe(model.id);
 
       await access.provider.streamSimple(model, context(), { maxTokens: 10 }).result();
+      if (providerOf(id) === "google") {
+        // Gemini（決裁 04）: Unified API（/run）には行かず、AI.gateway(id).run の provider-native に 1 回だけ届く
+        expect(calls).toHaveLength(0);
+        expect(gatewayCalls).toHaveLength(1);
+        expect(gatewayCalls[0]?.gatewayId).toBe("gw-1");
+        expect(gatewayCalls[0]?.data).toMatchObject({
+          provider: "google-ai-studio",
+          endpoint: `v1beta/models/${id.slice("google/".length)}:streamGenerateContent?alt=sse`,
+        });
+        return;
+      }
+      expect(gatewayCalls).toHaveLength(0);
       expect(calls).toHaveLength(1);
       // Workers AI は @cf/ の id、Anthropic / OpenAI は AI Gateway のカタログの id（Anthropic はドット表記）
       expect(calls[0]?.model).toBe(piModelId(id));
@@ -141,6 +162,38 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
     // 1.3.0 のセッションが持っていた参照（cloudflare/anthropic/claude-sonnet-5-5）は 0.35.0 の registry に無い（G5）
     expect(models.getModel("cloudflare", "anthropic/claude-sonnet-5.5")).toBeDefined();
   });
+});
+
+// 不変条件 6（決裁 04）: Pi に渡す Model.cost と、models_list・見積もりの単価（modelInfo().price）は同じ値。
+// Gemini は rovo が Model を組むので、cost を入れ忘れるとワーカーの実費（Pi の cost.total）が 0 になる。
+describe("不変条件 6: 全許可モデルの Model.cost（上書き後）が modelInfo の price と一致する", () => {
+  for (const id of ALLOWED_MODEL_IDS) {
+    it(id, () => {
+      const { binding } = fakeAI(() => new Response("{}"));
+      const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+      const cost = withPriceOverride(access.model(id)).cost;
+      const price = modelInfo(id)?.price;
+      if (!price) throw new Error(`price missing: ${id}`);
+      expect(cost.input, id).toBe(price.inputPerMTok);
+      expect(cost.output, id).toBe(price.outputPerMTok);
+      expect(cost.cacheRead, id).toBe(price.cacheReadPerMTok);
+      expect(cost.cacheWrite, id).toBe(price.cacheWritePerMTok);
+      expect(cost.input + cost.output, id).toBeGreaterThan(0);
+      const tiers = (cost as { tiers?: Record<string, number>[] }).tiers ?? [];
+      expect(
+        tiers.map((t) => [t.inputTokensAbove, t.input, t.output, t.cacheRead, t.cacheWrite]),
+        id,
+      ).toEqual(
+        price.tiers.map((t) => [
+          t.inputTokensAbove,
+          t.inputPerMTok,
+          t.outputPerMTok,
+          t.cacheReadPerMTok,
+          t.cacheWritePerMTok,
+        ]),
+      );
+    });
+  }
 });
 
 describe("createModelAccess: Workers AI のモデル（AI バインディング経由）", () => {

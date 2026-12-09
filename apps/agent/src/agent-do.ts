@@ -116,6 +116,7 @@ import {
   reviewWarnings,
   runReviewCommands,
   runReviewModel,
+  withoutToolBlocks,
   workerReviewFixWarnings,
   workerReviewWarnings,
 } from "./review/stage";
@@ -3929,9 +3930,17 @@ export class AgentDO extends DurableObject<Env> {
    * 費用は実費（単価表とプロバイダーの報告の大きい方）、実費が分からない失敗・時間切れは見積額（estimated）で review_usage に積む。
    */
   private reviewModelCaller(spec: StoredSpec, rovoModel: string): ModelCaller {
+    /** 前の応答の content をそのまま戻すか（Gemini の thought_signature） */
+    const keepContent = providerOf(rovoModel) === "google";
     return {
-      call: async ({ system, messages, tools }) => {
+      call: async ({ system, messages: given, tools }) => {
         const env = this.env as AgentEnv;
+        // Google: 署名を戻せない道具の呼び出し（content の無い古い形の会話）があれば、構造化の tool call を送らず、
+        // 道具の呼び出しと結果を文字にたたむ（署名の無い functionCall は 400 になりうる。道具の上限・JSON の再要求と同じ形）
+        const unsigned =
+          keepContent &&
+          given.some((m) => m.role === "assistant" && (m.toolCalls?.length ?? 0) > 0 && !m.content);
+        const messages = unsigned ? withoutToolBlocks(given) : given;
         const effective = this.modelId(rovoModel);
         const price = priceFor(effective, env.ENVIRONMENT === "test");
         if (!price) return { ok: false, code: "model_rejected" };
@@ -3982,6 +3991,8 @@ export class AgentDO extends DurableObject<Env> {
                       })),
                     }
                   : {}),
+                // 前の応答の content（Gemini の署名つきの tool call）。古い形の会話には無く、そのときは組み直す
+                ...(keepContent && m.content ? { content: m.content } : {}),
               },
             ];
           }),
@@ -4033,6 +4044,9 @@ export class AgentDO extends DurableObject<Env> {
           text: step.text,
           truncated: step.truncated,
           ...(step.toolCalls.length > 0 ? { toolCalls: step.toolCalls } : {}),
+          // Gemini は tool call の thought_signature を次の往復で返す必要があるので、content をそのまま持ち回る。
+          // Anthropic・OpenAI は今までどおり text と toolCalls から組み直す（振る舞いを変えない）
+          ...(keepContent && step.toolCalls.length > 0 ? { content: step.content } : {}),
         };
       },
     };

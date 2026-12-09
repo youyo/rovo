@@ -1,7 +1,10 @@
 import { CLOUDFLARE_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models";
+import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
+import { GOOGLE_VERTEX_MODELS } from "@earendil-works/pi-ai/providers/google-vertex.models";
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_MODEL_IDS,
+  buildModelInfos,
   computeCostUsd,
   DEFAULT_MAX_SANDBOX_INSTANCE,
   DEFAULT_MODEL,
@@ -10,17 +13,20 @@ import {
   EFFORT_LEVELS,
   EFFORTS,
   effortFor,
+  gatewayLogCostTrusted,
   isEffort,
   isSandboxPromotionReason,
   isSandboxPromotionTrigger,
   isSelectableSandboxInstance,
   listSandboxInstances,
+  MODEL_CATALOG,
   MODEL_CATALOG_IDS,
   modelInfo,
   PRICE_OVERRIDES,
   parseAgentModels,
   pickDefaultModel,
   piModelId,
+  piModelSpecOf,
   priceOverrideFor,
   providerOf,
   resolveEfforts,
@@ -41,7 +47,7 @@ import {
 } from "../src";
 
 describe("許可リストとカタログ", () => {
-  it("許可リストは仕様どおりの 17 件（Anthropic 5 + OpenAI 7 + Workers AI の無料プラン 5）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
+  it("許可リストは仕様どおりの 20 件（Anthropic 5 + OpenAI 7 + Workers AI の無料プラン 5 + Gemini 4 の 3）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
     expect(Object.keys(MODEL_CATALOG_IDS).sort()).toEqual(
       [
         "anthropic/claude-fable-5-1",
@@ -49,6 +55,9 @@ describe("許可リストとカタログ", () => {
         "anthropic/claude-haiku-5-5",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
+        "google/gemini-4-carbon",
+        "google/gemini-4-hydrogen",
+        "google/gemini-4-neon",
         "openai/gpt-6-astra",
         "openai/gpt-6-luna",
         "openai/gpt-6-sol",
@@ -69,6 +78,7 @@ describe("許可リストとカタログ", () => {
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-sol"]).toBe("gpt-6.2-sol");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-astra"]).toBe("gpt-6.2-astra");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.1-terra"]).toBe("gpt-6.1-terra");
+    expect(MODEL_CATALOG_IDS["google/gemini-4-hydrogen"]).toBe("gemini-4-hydrogen");
     // gpt-6.2-luna は入れない（カタログにも無い）
     expect(ALLOWED_MODEL_IDS).not.toContain("openai/gpt-6.2-luna");
     expect(DEFAULT_MODEL).toBe("anthropic/claude-sonnet-5-5");
@@ -97,10 +107,13 @@ describe("許可リストとカタログ", () => {
     });
   });
 
-  it("道具の呼び出し（tool calling）の対応は api から決める（anthropic-messages と openai-responses は対応、Workers AI と未知は非対応で fail closed）", () => {
+  it("道具の呼び出し（tool calling）の対応は api から決める（anthropic-messages と openai-responses は対応、Workers AI と未知は非対応で fail closed）。Gemini は id ごとに、native の往復を確かめたものだけ", () => {
     for (const id of ALLOWED_MODEL_IDS) {
       const info = modelInfo(id);
-      const expected = info?.api === "anthropic-messages" || info?.api === "openai-responses";
+      const expected =
+        info?.provider === "google"
+          ? GEMINI_TOOL_CALLING[id]
+          : info?.api === "anthropic-messages" || info?.api === "openai-responses";
       expect(info?.toolCalling, id).toBe(expected);
       expect(supportsToolCalling(id), id).toBe(expected);
     }
@@ -411,6 +424,10 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
       "openai/gpt-6-astra": "low",
       "openai/gpt-6.2-astra": "low",
       "openai/gpt-6.1-terra": "medium",
+      // Gemini 4（決裁 04）: 思考は止められない。3 つとも low
+      "google/gemini-4-carbon": "low",
+      "google/gemini-4-neon": "low",
+      "google/gemini-4-hydrogen": "low",
       // Workers AI: 6 つとも low から。gemma は low を受け付けない（off / high だけ）ので、受け付ける最小の思考レベル high
       "workers-ai/@cf/openai/gpt-oss-120b": "low",
       "workers-ai/@cf/openai/gpt-oss-20b": "low",
@@ -622,6 +639,8 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     expect(providerOf("anthropic/claude-sonnet-5-5")).toBe("anthropic");
     expect(providerOf("openai/gpt-6-sol")).toBe("openai");
     expect(providerOf("workers-ai/@cf/openai/gpt-oss-120b")).toBe("workers-ai");
+    expect(providerOf("google/gemini-4-hydrogen")).toBe("google");
+    expect(providerOf("google/gemini-4-argon")).toBeUndefined();
     expect(providerOf("nope/x")).toBeUndefined();
     expect(providerOf("toString")).toBeUndefined();
   });
@@ -636,6 +655,8 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     expect(piModelId("openai/gpt-6.2-sol")).toBe("openai/gpt-6.2-sol");
     expect(piModelId("openai/gpt-6.2-astra")).toBe("openai/gpt-6.2-astra");
     expect(piModelId("openai/gpt-6.1-terra")).toBe("openai/gpt-6.1-terra");
+    // Gemini は rovo の id のまま（rovo の層が google-ai-studio に送るときに gemini-4-* へ直す）
+    expect(piModelId("google/gemini-4-hydrogen")).toBe("google/gemini-4-hydrogen");
   });
 
   it("rovoModelIdOf: Pi の id（・カタログの id・rovo の id）から rovo の id に戻す。許可リストの全 id で往復する", () => {
@@ -671,7 +692,15 @@ describe("既定のモデルの順序（D10b）", () => {
       "openai/gpt-6-astra",
     ]);
     // fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
-    const notInOrder = ["openai/gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.1-terra"];
+    // Gemini 4 の 3 つも入れない（決裁 04。実機の任務で確かめるまで）
+    const notInOrder = [
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.1-terra",
+      "google/gemini-4-carbon",
+      "google/gemini-4-neon",
+      "google/gemini-4-hydrogen",
+    ];
     for (const id of notInOrder) expect(DEFAULT_MODEL_ORDER, id).not.toContain(id);
     expect([...DEFAULT_MODEL_ORDER].sort()).toEqual(
       ALLOWED_MODEL_IDS.filter((id) => !notInOrder.includes(id)).sort(),
@@ -893,5 +922,218 @@ describe("単価の上書き（カタログの誤りの補正）", () => {
         ).not.toBe(value);
       }
     }
+  });
+});
+
+// ---- Gemini 4（B1。決裁 04）----
+
+/**
+ * native（google-ai-studio）で tools の往復（thought_signature を返す）を実機で確かめたモデルだけ true。
+ * 2026-12-09 に 3 つとも確かめた（rovo の層 + guardProvider 越しに tool call（署名つき）→ tool result → 最終応答。carbon は思考のトークンが 0 だった）
+ */
+const GEMINI_TOOL_CALLING: Readonly<Record<string, boolean>> = {
+  "google/gemini-4-carbon": true,
+  "google/gemini-4-neon": true,
+  "google/gemini-4-hydrogen": true,
+};
+
+const GEMINI = ["google/gemini-4-carbon", "google/gemini-4-neon", "google/gemini-4-hydrogen"];
+
+type RawEntry = {
+  id: string;
+  name: string;
+  api: string;
+  baseUrl: string;
+  cost: Record<string, unknown>;
+  maxTokens: number;
+  input: string[];
+};
+const googleCatalog = GOOGLE_MODELS as unknown as Record<string, RawEntry>;
+const vertexCatalog = GOOGLE_VERTEX_MODELS as unknown as Record<string, RawEntry>;
+const gatewayCatalog = CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, RawEntry>;
+
+describe("Gemini 4（google の AI Studio のカタログ。決裁 04）", () => {
+  it("出典は google（GOOGLE_MODELS）。provider は google、api は google-generative-ai。argon は入れない", () => {
+    for (const id of GEMINI) {
+      expect(MODEL_CATALOG[id], id).toEqual({
+        source: "google",
+        catalogId: id.slice("google/".length),
+      });
+      expect(modelInfo(id), id).toMatchObject({
+        id,
+        provider: "google",
+        api: "google-generative-ai",
+        contextWindow: 1_048_576,
+        reasoning: true,
+        forceAdaptiveThinking: false,
+      });
+    }
+    expect(modelInfo("google/gemini-4-argon")).toBeUndefined();
+    expect(ALLOWED_MODEL_IDS).not.toContain("google/gemini-4-argon");
+    expect(parseAgentModels("google/gemini-4-argon", DEFAULT_MODEL).ignored).toEqual([
+      "google/gemini-4-argon",
+    ]);
+  });
+
+  it("単価は Google の公式の値（carbon 4/20/0.2、neon 3/15/0.15、hydrogen 1.5/7.5/0.075。cacheWrite 0・tier なし）", () => {
+    expect(modelInfo("google/gemini-4-carbon")?.price).toEqual({
+      inputPerMTok: 4,
+      outputPerMTok: 20,
+      cacheReadPerMTok: 0.2,
+      cacheWritePerMTok: 0,
+      tiers: [],
+    });
+    expect(modelInfo("google/gemini-4-neon")?.price).toEqual({
+      inputPerMTok: 3,
+      outputPerMTok: 15,
+      cacheReadPerMTok: 0.15,
+      cacheWritePerMTok: 0,
+      tiers: [],
+    });
+    expect(modelInfo("google/gemini-4-hydrogen")?.price).toEqual({
+      inputPerMTok: 1.5,
+      outputPerMTok: 7.5,
+      cacheReadPerMTok: 0.075,
+      cacheWritePerMTok: 0,
+      tiers: [],
+    });
+  });
+
+  it("不変条件 5: google と google-vertex のカタログの単価が食い違ったら落ちる（どちらが正しいかを人が確かめる）", () => {
+    for (const id of GEMINI) {
+      const catalogId = id.slice("google/".length);
+      const g = googleCatalog[catalogId]?.cost;
+      const v = vertexCatalog[catalogId]?.cost;
+      expect(g, id).toBeDefined();
+      expect(v, `${id}: google-vertex のカタログに無い`).toBeDefined();
+      for (const key of ["input", "output", "cacheRead", "cacheWrite"]) {
+        expect(g?.[key], `${id}.${key}: google と google-vertex の単価が食い違う`).toBe(v?.[key]);
+      }
+      expect(g?.tiers, id).toEqual(v?.tiers);
+    }
+  });
+
+  it("不変条件 4: CF 用の gateway カタログに gemini-4-* が現れたら落ちる（出典と経路を gateway に移す合図）", () => {
+    const hits = Object.entries(gatewayCatalog).filter(
+      ([key, entry]) => /gemini-4-/i.test(key) || /gemini-4-/i.test(String(entry?.id)),
+    );
+    expect(hits.map(([key]) => key)).toEqual([]);
+  });
+
+  it("不変条件 1・3: 全許可モデルの単価は、宣言した 1 つの出典の cost と同じ値（上書きがあれば上書き後）", () => {
+    const catalogs: Record<string, Record<string, RawEntry>> = {
+      "cloudflare-ai-gateway": gatewayCatalog,
+      google: googleCatalog,
+    };
+    for (const id of ALLOWED_MODEL_IDS) {
+      const src = MODEL_CATALOG[id];
+      expect(src, id).toBeDefined();
+      const cost = catalogs[src?.source as string]?.[src?.catalogId as string]?.cost;
+      expect(cost, id).toBeDefined();
+      const o = priceOverrideFor(id) ?? {};
+      expect(modelInfo(id)?.price, id).toMatchObject({
+        inputPerMTok: o.input ?? cost?.input,
+        outputPerMTok: o.output ?? cost?.output,
+        cacheReadPerMTok: o.cacheRead ?? cost?.cacheRead,
+        cacheWritePerMTok: o.cacheWrite ?? cost?.cacheWrite,
+      });
+    }
+  });
+
+  it("思考はオフにできない: off は supportedEfforts に出ない（carbon は low〜high、neon・hydrogen は xhigh まで）", () => {
+    expect(supportedEfforts("google/gemini-4-carbon")).toEqual(["low", "medium", "high"]);
+    for (const id of ["google/gemini-4-neon", "google/gemini-4-hydrogen"]) {
+      expect(supportedEfforts(id), id).toEqual(["low", "medium", "high", "xhigh"]);
+    }
+  });
+
+  it("MODEL_EFFORTS の off（と受け付けないレベル）は無視して既定（low）に戻す", () => {
+    for (const id of GEMINI) {
+      expect(effortFor(id, `${id}=off`), id).toBe("low");
+      expect(resolveEfforts(`${id}=off`).ignored, id).toEqual([`${id}=off`]);
+      expect(effortFor(id, `${id}=high`), id).toBe("high");
+    }
+    expect(effortFor("google/gemini-4-carbon", "google/gemini-4-carbon=xhigh")).toBe("low");
+    expect(effortFor("google/gemini-4-carbon", "google/gemini-4-carbon=minimal")).toBe("low");
+  });
+
+  it("既定の順序（DEFAULT_MODEL_ORDER）に入らないので、AGENT_MODEL が使えないときの代わりには選ばれない", () => {
+    for (const id of GEMINI) expect(DEFAULT_MODEL_ORDER, id).not.toContain(id);
+    expect(pickDefaultModel(undefined, GEMINI)).toBeUndefined();
+    // AGENT_MODEL に書けばそれが既定になる（使えるなら）
+    expect(pickDefaultModel("google/gemini-4-neon", GEMINI)).toBe("google/gemini-4-neon");
+  });
+
+  it("ログの費用の確定を信頼するか: 出典ごとの印。gateway カタログは true、google は false、分からない id は false", () => {
+    for (const id of ALLOWED_MODEL_IDS) {
+      expect(gatewayLogCostTrusted(id), id).toBe(MODEL_CATALOG[id]?.source !== "google");
+    }
+    for (const id of GEMINI) expect(gatewayLogCostTrusted(id), id).toBe(false);
+    expect(gatewayLogCostTrusted("anthropic/claude-sonnet-5-5")).toBe(true);
+    expect(gatewayLogCostTrusted("unknown/model")).toBe(false);
+    expect(gatewayLogCostTrusted("toString")).toBe(false);
+    expect(gatewayLogCostTrusted("__proto__")).toBe(false);
+  });
+
+  it("piModelSpecOf: Pi の Model を組む材料（google の出典のモデルだけ）。値はカタログのまま", () => {
+    for (const id of GEMINI) {
+      const entry = googleCatalog[id.slice("google/".length)];
+      expect(piModelSpecOf(id), id).toEqual({
+        wireId: entry?.id,
+        name: entry?.name,
+        baseUrl: entry?.baseUrl,
+        input: entry?.input,
+        maxTokens: entry?.maxTokens,
+      });
+    }
+    expect(piModelSpecOf("anthropic/claude-sonnet-5-5")).toBeUndefined();
+    expect(piModelSpecOf("google/gemini-4-argon")).toBeUndefined();
+    expect(piModelSpecOf("toString")).toBeUndefined();
+  });
+});
+
+describe("buildModelInfos（不変条件 2: 出典に無い・壊れた entry は使えない。検査は 1 つの関数）", () => {
+  const cost = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 };
+  const entry = (api: string, extra: Record<string, unknown> = {}) => ({
+    id: "x",
+    api,
+    cost,
+    contextWindow: 1000,
+    reasoning: true,
+    ...extra,
+  });
+
+  it("宣言した出典にある entry だけ入る。出典が違えば（同じ id が別の出典にあっても）入らない", () => {
+    const infos = buildModelInfos(
+      {
+        "google/gemini-4-carbon": { source: "google", catalogId: "gemini-4-carbon" },
+        "google/gemini-4-neon": { source: "google", catalogId: "gemini-4-neon" },
+      },
+      {
+        google: { "gemini-4-carbon": entry("google-generative-ai") },
+        "cloudflare-ai-gateway": { "gemini-4-neon": entry("google-generative-ai") },
+      },
+    );
+    expect([...infos.keys()]).toEqual(["google/gemini-4-carbon"]);
+  });
+
+  it("cost が欠けた・壊れた tier・出典の知らない api の entry は入らない", () => {
+    const infos = buildModelInfos(
+      {
+        "google/gemini-4-carbon": { source: "google", catalogId: "a" },
+        "google/gemini-4-neon": { source: "google", catalogId: "b" },
+        "google/gemini-4-hydrogen": { source: "google", catalogId: "c" },
+        "anthropic/claude-sonnet-5-5": { source: "cloudflare-ai-gateway", catalogId: "d" },
+      },
+      {
+        google: {
+          a: { ...entry("google-generative-ai"), cost: { input: 1, output: 2 } },
+          b: entry("google-generative-ai", { cost: { ...cost, tiers: [{ input: 1 }] } }),
+          c: entry("anthropic-messages"),
+        },
+        "cloudflare-ai-gateway": { d: entry("google-generative-ai") },
+      },
+    );
+    expect(infos.size).toBe(0);
   });
 });

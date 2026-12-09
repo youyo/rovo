@@ -138,6 +138,17 @@ export function capOutputTokens(payload: unknown, maxTokens: number): unknown {
       out[key] = maxTokens;
     }
   }
+  // Gemini（@google/genai の params）: 出力上限は config.maxOutputTokens（思考のトークンも出力として課金される）
+  const config = p.config as Record<string, unknown> | undefined;
+  if (
+    typeof config === "object" &&
+    config !== null &&
+    typeof config.maxOutputTokens === "number" &&
+    config.maxOutputTokens > maxTokens
+  ) {
+    out ??= { ...p };
+    out.config = { ...config, maxOutputTokens: maxTokens };
+  }
   // budget 方式の thinking は budget_tokens < max_tokens でないと 400 になる（費用ではなく model_error になる）。
   // max_tokens を絞ったら budget も合わせて下げる。Anthropic の最小（1,024）を割るなら思考を無効にする
   const thinking = (out ?? p).thinking as { type?: unknown; budget_tokens?: unknown } | undefined;

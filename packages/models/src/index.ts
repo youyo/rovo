@@ -1,53 +1,83 @@
 /**
  * 使えるモデルと単価（D10）。gateway（models_list）と agent（費用の見積り・計算）が共有する。
  *
- * 単価は手書きしない。pi-ai の Cloudflare AI Gateway カタログ（providers/data/cloudflare-ai-gateway.json）から、
- * 下の許可リストに載った id だけを取り出す。カタログに無い・cost が無いモデルは「単価が分からない」ので使えない
- * （fail-closed）。
+ * 単価は手書きしない。pi-ai のカタログから、下の許可リストに載った id だけを取り出す。カタログに無い・cost が無いモデルは
+ * 「単価が分からない」ので使えない（fail-closed）。
  *
- * JSON は pi-ai の exports に無いので直接は import できない。同じ内容を平坦化した
- * `@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models`（agents/models/pi-ai が使う経路と同じ）を import する。
+ * 出典（カタログ）は 2 つ。1 つの id の単価は、許可リストに書いた 1 つの出典からだけ取る（出典の間で優先順位を付けて解決しない）。
+ * - cloudflare-ai-gateway: pi-ai の Cloudflare AI Gateway カタログ（providers/data/cloudflare-ai-gateway.json）。
+ *   JSON は pi-ai の exports に無いので直接は import できない。同じ内容を平坦化した
+ *   `@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models`（agents/models/pi-ai が使う経路と同じ）を import する。
+ * - google: pi-ai の Google（AI Studio）のカタログ（providers/google.models の GOOGLE_MODELS。api は google-generative-ai）。
+ *   Gemini 4（決裁 04）。AI Gateway の Unified API では BYOK が効かないので、agent が provider-native（google-ai-studio）で送る。
+ *   google-vertex のカタログ（GOOGLE_VERTEX_MODELS）は照合の試験だけに使う（単価の出典にはしない）。
+ * どちらの .models も JSON と model-catalog.js しか読まないので、@google/genai はここ（gateway の bundle）に入らない。
  */
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models";
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models";
+import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
 
 /** 既定のモデル（AGENT_MODEL が未設定のとき）。 */
 export const DEFAULT_MODEL = "anthropic/claude-sonnet-5-5";
 
+/** 単価の出典（カタログ）。 */
+export type CatalogSource = "cloudflare-ai-gateway" | "google";
+
+/** 許可リストの 1 件: どの出典の、どの id か。 */
+export interface CatalogRef {
+  source: CatalogSource;
+  catalogId: string;
+}
+
+const gw = (catalogId: string): CatalogRef => ({ source: "cloudflare-ai-gateway", catalogId });
+const google = (catalogId: string): CatalogRef => ({ source: "google", catalogId });
+
 /**
- * 許可リスト: rovo の id → カタログの id の対応（ここ 1 か所）。
+ * 許可リスト: rovo の id → 出典とカタログの id（ここ 1 か所）。
  * rovo の id は `<プロバイダー>/<カタログの id>`（AI Gateway の specifier と同じ形）。
- * 足すときは、カタログに cost 付きで存在することを unit テストが確かめる。
+ * 足すときは、出典のカタログに cost 付きで存在することを unit テストが確かめる。
  */
-export const MODEL_CATALOG_IDS: Readonly<Record<string, string>> = {
-  "anthropic/claude-haiku-5-5": "claude-haiku-5-5",
-  "anthropic/claude-sonnet-5-5": "claude-sonnet-5-5",
-  "anthropic/claude-opus-5-5": "claude-opus-5-5",
-  "anthropic/claude-fable-5-1": "claude-fable-5-1",
+export const MODEL_CATALOG: Readonly<Record<string, CatalogRef>> = {
+  "anthropic/claude-haiku-5-5": gw("claude-haiku-5-5"),
+  "anthropic/claude-sonnet-5-5": gw("claude-sonnet-5-5"),
+  "anthropic/claude-opus-5-5": gw("claude-opus-5-5"),
+  "anthropic/claude-fable-5-1": gw("claude-fable-5-1"),
   // pi-ai 1.8.0 で足した 4 つ。単価・思考レベルはカタログから取る（手で書かない）。gpt-6.2-luna は入れない
-  "anthropic/claude-fable-5-2": "claude-fable-5-2",
-  "openai/gpt-6-luna": "gpt-6-luna",
-  "openai/gpt-6-sol": "gpt-6-sol",
-  "openai/gpt-6.1-sol": "gpt-6.1-sol",
-  "openai/gpt-6.2-sol": "gpt-6.2-sol",
-  "openai/gpt-6-astra": "gpt-6-astra",
-  "openai/gpt-6.2-astra": "gpt-6.2-astra",
-  "openai/gpt-6.1-terra": "gpt-6.1-terra",
+  "anthropic/claude-fable-5-2": gw("claude-fable-5-2"),
+  "openai/gpt-6-luna": gw("gpt-6-luna"),
+  "openai/gpt-6-sol": gw("gpt-6-sol"),
+  "openai/gpt-6.1-sol": gw("gpt-6.1-sol"),
+  "openai/gpt-6.2-sol": gw("gpt-6.2-sol"),
+  "openai/gpt-6-astra": gw("gpt-6-astra"),
+  "openai/gpt-6.2-astra": gw("gpt-6.2-astra"),
+  "openai/gpt-6.1-terra": gw("gpt-6.1-terra"),
   // Workers AI（D10b）。Workers の無料プランでも使えるものだけ（kimi-k2.7-code・glm-5.x・deepseek-v4 は有料プラン専用なので入れない）。
   // nemotron-3-120b-a12b は pi-ai 1.7.0 でカタログから消えたので外した。
   // カタログのキーは `workers-ai/@cf/...`（gateway カタログの "openai-completions"）。Pi（createAI）に渡す id は `@cf/...`（piModelId）。
-  "workers-ai/@cf/openai/gpt-oss-120b": "workers-ai/@cf/openai/gpt-oss-120b",
-  "workers-ai/@cf/openai/gpt-oss-20b": "workers-ai/@cf/openai/gpt-oss-20b",
-  "workers-ai/@cf/qwen/qwen3.8-27b": "workers-ai/@cf/qwen/qwen3.8-27b",
-  "workers-ai/@cf/zai-org/glm-4.7-flash": "workers-ai/@cf/zai-org/glm-4.7-flash",
-  "workers-ai/@cf/google/gemma-4-26b-a4b-it": "workers-ai/@cf/google/gemma-4-26b-a4b-it",
+  "workers-ai/@cf/openai/gpt-oss-120b": gw("workers-ai/@cf/openai/gpt-oss-120b"),
+  "workers-ai/@cf/openai/gpt-oss-20b": gw("workers-ai/@cf/openai/gpt-oss-20b"),
+  "workers-ai/@cf/qwen/qwen3.8-27b": gw("workers-ai/@cf/qwen/qwen3.8-27b"),
+  "workers-ai/@cf/zai-org/glm-4.7-flash": gw("workers-ai/@cf/zai-org/glm-4.7-flash"),
+  "workers-ai/@cf/google/gemma-4-26b-a4b-it": gw("workers-ai/@cf/google/gemma-4-26b-a4b-it"),
+  // Gemini 4（決裁 04）。出典は google（AI Studio）のカタログ。argon は入れない
+  "google/gemini-4-carbon": google("gemini-4-carbon"),
+  "google/gemini-4-neon": google("gemini-4-neon"),
+  "google/gemini-4-hydrogen": google("gemini-4-hydrogen"),
 };
+
+/** rovo の id → カタログの id（MODEL_CATALOG から作る。出典は MODEL_CATALOG を見る）。 */
+export const MODEL_CATALOG_IDS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(MODEL_CATALOG).map(([id, ref]) => [id, ref.catalogId]),
+);
 
 const WORKERS_AI_PREFIX = "workers-ai/";
 
-/** モデルのプロバイダー。AI Gateway の BYOK が要るのは anthropic / openai で、workers-ai はキー不要。 */
-export type ModelProvider = "anthropic" | "openai" | "workers-ai";
+/**
+ * モデルのプロバイダー。AI Gateway の BYOK が要るのは anthropic / openai / google で、workers-ai はキー不要。
+ * google は鍵が無い・分からない環境では使えない側に倒す（gateway の models.ts）。
+ */
+export type ModelProvider = "anthropic" | "openai" | "workers-ai" | "google";
 
 /** rovo の id のプロバイダー。許可リストに無ければ undefined。 */
 export function providerOf(modelId: string): ModelProvider | undefined {
@@ -55,6 +85,7 @@ export function providerOf(modelId: string): ModelProvider | undefined {
   if (modelId.startsWith("anthropic/")) return "anthropic";
   if (modelId.startsWith("openai/")) return "openai";
   if (modelId.startsWith(WORKERS_AI_PREFIX)) return "workers-ai";
+  if (modelId.startsWith("google/")) return "google";
   return undefined;
 }
 
@@ -64,7 +95,8 @@ export function providerOf(modelId: string): ModelProvider | undefined {
  * - Anthropic は AI Gateway のカタログ（env.AI.run の /run）の綴り。版の数字の間の `-` を `.` にする
  *   （`anthropic/claude-sonnet-5-5` → `anthropic/claude-sonnet-5.5`）。agents 0.35.0 の createAI はこの綴りで pi-ai のカタログを引き、
  *   ハイフンの綴りは TypeError で拒否する（agents の gatewayCatalogId と同じ規則。全モデルで解決できることを agent の unit テストが確かめる）
- * - それ以外（OpenAI）は rovo の id のまま（`<プロバイダー>/<カタログの id>` の specifier）
+ * - それ以外（OpenAI・Google）は rovo の id のまま（`<プロバイダー>/<カタログの id>` の specifier）。Google は agent の層
+ *   （google-ai-studio に送る薄い層）が、送る直前に Google の id（gemini-4-*）へ直す
  * rovo の公開の id は変えない（task_start の model・models_list はハイフンのまま）。
  */
 export function piModelId(modelId: string): string {
@@ -163,11 +195,17 @@ export interface ModelPrice {
   tiers: readonly PriceTier[];
 }
 
-export type ModelApi = "anthropic-messages" | "openai-responses" | "openai-completions";
+export type ModelApi =
+  | "anthropic-messages"
+  | "openai-responses"
+  | "openai-completions"
+  | "google-generative-ai";
 
 export interface ModelInfo {
   /** rovo の id（"anthropic/claude-sonnet-5-5"） */
   id: string;
+  /** 単価の出典 */
+  source: CatalogSource;
   provider: ModelProvider;
   api: ModelApi;
   price: ModelPrice;
@@ -180,9 +218,14 @@ export interface ModelInfo {
   forceAdaptiveThinking: boolean;
   /**
    * モデルに道具（tool calling）を渡せるか（consult の tools。#135）。カタログに対応の項目が無いので、api から決める
-   * （TOOL_CALLING_APIS）。分からないものは false（fail closed）
+   * （TOOL_CALLING_APIS）。分からないものは false（fail closed）。Google は id ごと（GOOGLE_TOOL_CALLING）
    */
   toolCalling: boolean;
+  /**
+   * AI Gateway のログの cost で費用を確定してよいか（出典ごとの印。SOURCE_INFO）。false のモデルを使ったタスク・consult は、
+   * ログで確定せず見積もりのまま閉じる
+   */
+  gatewayLogCostTrusted: boolean;
 }
 
 /**
@@ -197,6 +240,41 @@ const TOOL_CALLING_APIS: ReadonlySet<ModelApi> = new Set([
   "anthropic-messages",
   "openai-responses",
 ]);
+
+/**
+ * Gemini で道具の呼び出しを渡せるモデル（rovo の id）。native（google-ai-studio）で tools の往復（thinking → tool call →
+ * tool result → 最終応答。thought_signature を返す）を実機で確かめたものだけ載せる（決裁 04）。載っていなければ false。
+ * 2026-12-09 に 3 つとも、rovo の層（apps/agent の google-gateway.ts）と guardProvider 越しに tools の往復（署名つき）を確かめた（carbon はこの呼び出しでは思考のトークンが 0）
+ */
+const GOOGLE_TOOL_CALLING: ReadonlySet<string> = new Set<string>([
+  "google/gemini-4-carbon",
+  "google/gemini-4-neon",
+  "google/gemini-4-hydrogen",
+]);
+
+/** 出典ごとの扱い。読める api と、AI Gateway のログの cost で費用を確定してよいか。 */
+interface CatalogSourceInfo {
+  apis: ReadonlySet<string>;
+  /**
+   * ログでの確定を信頼するか。gateway カタログ（Unified Billing・BYOK の /run）は従来どおり true。
+   * google（provider-native）は false（決裁 04。実機でログの cost と見積もりの一致を確かめてから true にする）
+   */
+  gatewayLogCostTrusted: boolean;
+}
+
+const SOURCE_INFO: Readonly<Record<CatalogSource, CatalogSourceInfo>> = {
+  "cloudflare-ai-gateway": {
+    apis: new Set(["anthropic-messages", "openai-responses", "openai-completions"]),
+    gatewayLogCostTrusted: true,
+  },
+  google: { apis: new Set(["google-generative-ai"]), gatewayLogCostTrusted: false },
+};
+
+/** 出典のカタログ（実体）。 */
+const CATALOGS: Readonly<Record<CatalogSource, Readonly<Record<string, unknown>>>> = {
+  "cloudflare-ai-gateway": CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, unknown>,
+  google: GOOGLE_MODELS as unknown as Record<string, unknown>,
+};
 
 export interface TokenUsage {
   input: number;
@@ -249,8 +327,11 @@ function workersAiThinkingLevelMap(rovoId: string): unknown {
   return entry?.thinkingLevelMap;
 }
 
-/** カタログの 1 エントリから ModelInfo を作る。形が合わない（cost が無いなど）なら undefined。 */
-function readEntry(id: string, raw: unknown): ModelInfo | undefined {
+/**
+ * カタログの 1 エントリから ModelInfo を作る。形が合わない（cost が無い・出典の知らない api など）なら undefined。
+ * 検査はここ 1 か所（全出典に同じ規則を掛ける）。
+ */
+function readEntry(id: string, raw: unknown, source: CatalogSource): ModelInfo | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const e = raw as Record<string, unknown>;
   const cost = e.cost as Record<string, unknown> | undefined;
@@ -263,10 +344,9 @@ function readEntry(id: string, raw: unknown): ModelInfo | undefined {
   ) {
     return undefined;
   }
-  const api = e.api;
-  if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") {
-    return undefined;
-  }
+  const sourceInfo = SOURCE_INFO[source];
+  if (typeof e.api !== "string" || !sourceInfo.apis.has(e.api)) return undefined;
+  const api = e.api as ModelApi;
   const provider = providerOf(id);
   if (provider === undefined || !isNum(e.contextWindow)) return undefined;
   const tiers: PriceTier[] = [];
@@ -280,6 +360,7 @@ function readEntry(id: string, raw: unknown): ModelInfo | undefined {
   }
   return {
     id,
+    source,
     provider,
     api,
     contextWindow: e.contextWindow,
@@ -291,7 +372,11 @@ function readEntry(id: string, raw: unknown): ModelInfo | undefined {
       typeof e.compat === "object" &&
       e.compat !== null &&
       (e.compat as Record<string, unknown>).forceAdaptiveThinking === true,
-    toolCalling: provider !== "workers-ai" && TOOL_CALLING_APIS.has(api),
+    toolCalling:
+      provider === "google"
+        ? GOOGLE_TOOL_CALLING.has(id)
+        : provider !== "workers-ai" && TOOL_CALLING_APIS.has(api),
+    gatewayLogCostTrusted: sourceInfo.gatewayLogCostTrusted,
     price: {
       inputPerMTok: cost.input,
       outputPerMTok: cost.output,
@@ -331,12 +416,21 @@ export function priceOverrideFor(
     : undefined;
 }
 
-const INFOS: ReadonlyMap<string, ModelInfo> = (() => {
-  const catalog = CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, unknown>;
+/**
+ * 許可リストとカタログから、使えるモデルの情報を作る。各 id は宣言した出典だけを引く（別の出典に同じ id があっても見ない）。
+ * 出典に無い・readEntry が落とした id は入らない（使えない）。PRICE_OVERRIDES だけは上に重ねる。
+ * 試験のため、許可リストとカタログを引数に取る（本番は MODEL_CATALOG と CATALOGS）。
+ */
+export function buildModelInfos(
+  table: Readonly<Record<string, CatalogRef>>,
+  catalogs: Readonly<Partial<Record<CatalogSource, Readonly<Record<string, unknown>>>>>,
+): Map<string, ModelInfo> {
   const map = new Map<string, ModelInfo>();
-  for (const [id, catalogId] of Object.entries(MODEL_CATALOG_IDS)) {
-    if (!Object.hasOwn(catalog, catalogId)) continue;
-    const info = readEntry(id, catalog[catalogId]);
+  for (const [id, ref] of Object.entries(table)) {
+    if (!Object.hasOwn(SOURCE_INFO, ref.source)) continue;
+    const catalog = catalogs[ref.source];
+    if (!catalog || !Object.hasOwn(catalog, ref.catalogId)) continue;
+    const info = readEntry(id, catalog[ref.catalogId], ref.source);
     if (!info) continue;
     const o = priceOverrideFor(id);
     if (o) {
@@ -348,11 +442,58 @@ const INFOS: ReadonlyMap<string, ModelInfo> = (() => {
     map.set(id, info);
   }
   return map;
-})();
+}
+
+const INFOS: ReadonlyMap<string, ModelInfo> = buildModelInfos(MODEL_CATALOG, CATALOGS);
 
 /** 許可リストにあり、カタログに cost 付きで存在するモデルの情報。それ以外は undefined。 */
 export function modelInfo(id: string): ModelInfo | undefined {
   return INFOS.get(id);
+}
+
+/**
+ * AI Gateway のログの cost で費用を確定してよいモデルか（出典ごとの印）。許可リストの外・単価の分からないモデルは false
+ * （信頼しない側に倒す）。タスクは使ったモデル（ワーカーと review）の 1 つでも false なら確定しない。
+ */
+export function gatewayLogCostTrusted(id: string): boolean {
+  return modelInfo(id)?.gatewayLogCostTrusted === true;
+}
+
+/**
+ * Pi の Model を rovo の側で組むモデル（google の出典）の材料。cost はここに持たない（Pi の Model.cost は modelInfo の price から
+ * 作る。単価の出典を 1 つにする）。
+ */
+export interface PiModelSpec {
+  /** 上流（Google）の id（"gemini-4-hydrogen"） */
+  wireId: string;
+  name: string;
+  baseUrl: string;
+  input: readonly string[];
+  maxTokens: number;
+}
+
+/** google の出典で使えるモデルの、Pi の Model の材料。それ以外・使えないモデルは undefined。 */
+export function piModelSpecOf(id: string): PiModelSpec | undefined {
+  const info = modelInfo(id);
+  if (info?.source !== "google") return undefined;
+  const ref = MODEL_CATALOG[id] as CatalogRef;
+  const e = CATALOGS.google[ref.catalogId] as Record<string, unknown>;
+  if (
+    typeof e.id !== "string" ||
+    typeof e.name !== "string" ||
+    typeof e.baseUrl !== "string" ||
+    !Array.isArray(e.input) ||
+    !isNum(e.maxTokens)
+  ) {
+    return undefined;
+  }
+  return {
+    wireId: e.id,
+    name: e.name,
+    baseUrl: e.baseUrl,
+    input: e.input as string[],
+    maxTokens: e.maxTokens,
+  };
 }
 
 /** consult の道具（web_search / web_fetch）を渡せるモデルか。許可リストの外・単価の分からないモデルは false（fail closed）。 */
@@ -438,6 +579,10 @@ export const EFFORTS: Readonly<Record<string, Effort>> = {
   "openai/gpt-6-astra": "low",
   "openai/gpt-6.2-astra": "low",
   "openai/gpt-6.1-terra": "medium",
+  // Gemini 4（決裁 04）: 思考はオフにできない（カタログの off が null）。3 つとも low
+  "google/gemini-4-carbon": "low",
+  "google/gemini-4-neon": "low",
+  "google/gemini-4-hydrogen": "low",
   // Workers AI: low から。gemma は high（pi-ai 1.3.0 の Workers AI のレジストリでは off / high だけで、low を受け付けなかった）
   "workers-ai/@cf/openai/gpt-oss-120b": "low",
   "workers-ai/@cf/openai/gpt-oss-20b": "low",

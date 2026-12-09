@@ -8,6 +8,7 @@
  *   3. reviewWarnings: 段の結果から warnings の固定コードを作る
  *   4. workerReviewWarnings: worker_review の結果の分類（件数から warnings の固定コードを作る）
  */
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ReviewCommandResult, ReviewInput } from "./input";
 import { REVIEW_JSON_ONLY_RETRY, REVIEW_TOOLS_CLOSED_NOTICE } from "./input";
 import { parseReviewResponse, type ReviewVerdict } from "./output";
@@ -127,12 +128,24 @@ export interface ReviewToolCall {
 }
 
 /**
+ * モデルが返した assistant の content（思考・署名つきの tool call を含む）。次の往復でそのまま戻すときだけ持つ
+ * （Gemini の thought_signature。持つかどうかは呼び出し側の ModelCaller が決める。無ければ text と toolCalls から組み直す）
+ */
+export type ReviewAssistantContent = AssistantMessage["content"];
+
+/**
  * モデルに渡すメッセージ。user は text ブロックの並び（先頭は固定の見出し）。
- * assistant の toolCalls は、その応答で呼んだ道具。tool はその結果（呼び出しごとに 1 件。伏せ字・囲み済みの文字列）
+ * assistant の toolCalls は、その応答で呼んだ道具。content はモデルが返した content そのもの（任意。保存した会話にも残る。
+ * この項目が無い古い形の会話も読める）。tool はその結果（呼び出しごとに 1 件。伏せ字・囲み済みの文字列）
  */
 export type ReviewMessage =
   | { role: "user"; blocks: string[] }
-  | { role: "assistant"; text: string; toolCalls?: ReviewToolCall[] }
+  | {
+      role: "assistant";
+      text: string;
+      toolCalls?: ReviewToolCall[];
+      content?: ReviewAssistantContent;
+    }
   | {
       role: "tool";
       results: { id: string; name: string; text: string; isError: boolean }[];
@@ -144,7 +157,14 @@ export type ReviewMessage =
  * provider_quota_exhausted（プロバイダーの残高切れ。入金されるまで直らない）/ timeout / budget（予算に収まらない）
  */
 export type ModelCallResult =
-  | { ok: true; text: string; truncated: boolean; toolCalls?: ReviewToolCall[] }
+  | {
+      ok: true;
+      text: string;
+      truncated: boolean;
+      toolCalls?: ReviewToolCall[];
+      /** 次の往復で戻す content（ReviewMessage の content と同じ） */
+      content?: ReviewAssistantContent;
+    }
   | {
       ok: false;
       code: "model_error" | "model_rejected" | "provider_quota_exhausted" | "timeout" | "budget";
@@ -211,7 +231,7 @@ const utf8Length = (s: string) => new TextEncoder().encode(s).length;
  * 道具の定義を渡さない依頼のために、会話の中の道具の呼び出し・結果を文字にたたむ
  * （プロバイダーによっては、道具の定義の無い依頼に道具のブロックを含められない）。連続する user は 1 つにまとめる。
  */
-function withoutToolBlocks(messages: ReviewMessage[]): ReviewMessage[] {
+export function withoutToolBlocks(messages: ReviewMessage[]): ReviewMessage[] {
   const out: ReviewMessage[] = [];
   const pushUser = (blocks: string[]) => {
     const last = out.at(-1);
@@ -322,7 +342,12 @@ export async function runReviewModel(
         results.push({ id: c.id, name: c.name, text: res.text, isError: res.isError });
         state.toolBytes += utf8Length(res.text);
       }
-      state.messages.push({ role: "assistant", text: r.text, toolCalls: calls });
+      state.messages.push({
+        role: "assistant",
+        text: r.text,
+        toolCalls: calls,
+        ...(r.content ? { content: r.content } : {}),
+      });
       state.messages.push({ role: "tool", results });
       state.rounds += 1;
       continue;

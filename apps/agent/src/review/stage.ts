@@ -231,7 +231,7 @@ const utf8Length = (s: string) => new TextEncoder().encode(s).length;
  * 道具の定義を渡さない依頼のために、会話の中の道具の呼び出し・結果を文字にたたむ
  * （プロバイダーによっては、道具の定義の無い依頼に道具のブロックを含められない）。連続する user は 1 つにまとめる。
  */
-function withoutToolBlocks(messages: ReviewMessage[]): ReviewMessage[] {
+export function withoutToolBlocks(messages: ReviewMessage[]): ReviewMessage[] {
   const out: ReviewMessage[] = [];
   const pushUser = (blocks: string[]) => {
     const last = out.at(-1);

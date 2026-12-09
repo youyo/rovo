@@ -116,6 +116,7 @@ import {
   reviewWarnings,
   runReviewCommands,
   runReviewModel,
+  withoutToolBlocks,
   workerReviewFixWarnings,
   workerReviewWarnings,
 } from "./review/stage";
@@ -3932,8 +3933,14 @@ export class AgentDO extends DurableObject<Env> {
     /** 前の応答の content をそのまま戻すか（Gemini の thought_signature） */
     const keepContent = providerOf(rovoModel) === "google";
     return {
-      call: async ({ system, messages, tools }) => {
+      call: async ({ system, messages: given, tools }) => {
         const env = this.env as AgentEnv;
+        // Google: 署名を戻せない道具の呼び出し（content の無い古い形の会話）があれば、構造化の tool call を送らず、
+        // 道具の呼び出しと結果を文字にたたむ（署名の無い functionCall は 400 になりうる。道具の上限・JSON の再要求と同じ形）
+        const unsigned =
+          keepContent &&
+          given.some((m) => m.role === "assistant" && (m.toolCalls?.length ?? 0) > 0 && !m.content);
+        const messages = unsigned ? withoutToolBlocks(given) : given;
         const effective = this.modelId(rovoModel);
         const price = priceFor(effective, env.ENVIRONMENT === "test");
         if (!price) return { ok: false, code: "model_rejected" };

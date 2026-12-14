@@ -47,7 +47,7 @@ import {
 } from "../src";
 
 describe("許可リストとカタログ", () => {
-  it("許可リストは仕様どおりの 20 件（Anthropic 5 + OpenAI 7 + Workers AI の無料プラン 5 + Gemini 4 の 3）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
+  it("許可リストは仕様どおりの 21 件（Anthropic 5 + OpenAI 8 + Workers AI の無料プラン 5 + Gemini 4 の 3）で、rovo の id → カタログの id の対応が 1 か所にある", () => {
     expect(Object.keys(MODEL_CATALOG_IDS).sort()).toEqual(
       [
         "anthropic/claude-fable-5-1",
@@ -65,6 +65,7 @@ describe("許可リストとカタログ", () => {
         "openai/gpt-6.1-terra",
         "openai/gpt-6.2-astra",
         "openai/gpt-6.2-sol",
+        "openai/gpt-6.3-astra",
         "workers-ai/@cf/google/gemma-4-26b-a4b-it",
         "workers-ai/@cf/openai/gpt-oss-120b",
         "workers-ai/@cf/openai/gpt-oss-20b",
@@ -78,6 +79,11 @@ describe("許可リストとカタログ", () => {
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-sol"]).toBe("gpt-6.2-sol");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-astra"]).toBe("gpt-6.2-astra");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.1-terra"]).toBe("gpt-6.1-terra");
+    // gpt-6.3-astra は gateway カタログ（パッチで足した項目。決裁 07）から取る
+    expect(MODEL_CATALOG["openai/gpt-6.3-astra"]).toEqual({
+      source: "cloudflare-ai-gateway",
+      catalogId: "gpt-6.3-astra",
+    });
     expect(MODEL_CATALOG_IDS["google/gemini-4-hydrogen"]).toBe("gemini-4-hydrogen");
     // gpt-6.2-luna は入れない（カタログにも無い）
     expect(ALLOWED_MODEL_IDS).not.toContain("openai/gpt-6.2-luna");
@@ -227,6 +233,12 @@ describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。
       { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
       { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 },
     ],
+    // gpt-6.3-astra（決裁 07）: 単価は pi-ai 1.10.0 の openai.json の値を、patches/ のパッチで gateway カタログに写したもの
+    [
+      "openai/gpt-6.3-astra",
+      { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+      { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+    ],
   ] as const;
 
   for (const [id, base, upper] of gpt) {
@@ -300,6 +312,106 @@ describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。
       ).toBeCloseTo(base.output, 12);
     });
   }
+});
+
+/**
+ * gpt-6.3-astra（決裁 07）: pi-ai 1.9.1 の gateway カタログ（providers/data/cloudflare-ai-gateway.json）には無いので、
+ * pnpm の patchedDependencies（patches/@earendil-works__pi-ai@1.9.1.patch。説明は patches/README.md）で 1 項目を足している。
+ * - 形（api・provider・baseUrl・compat・input・inputLimits・type）は同じファイルの gpt-6.2-astra を写した
+ * - 単価・tier・maxTokens・thinkingLevelMap は pi-ai 1.10.0 の providers/data/openai.json の gpt-6.3-astra を写した。contextWindow は 272000
+ * パッチが当たっていない pi-ai（版を上げてパッチが外れた・install でパッチが飛んだ）では、この試験と「許可リストの全 id がカタログに
+ * cost 付きで存在する」が落ちる。上流の gateway カタログに載った版に上げたら、パッチを消し、この試験の値を上流の値と照らす。
+ */
+describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（決裁 07）", () => {
+  const entry = (
+    CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, Record<string, unknown>>
+  )["gpt-6.3-astra"];
+  const astra62 = (
+    CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, Record<string, unknown>>
+  )["gpt-6.2-astra"];
+
+  it("gateway カタログに項目がある（パッチが当たっている）", () => {
+    expect(
+      entry,
+      "gpt-6.3-astra が gateway カタログに無い。patches/ のパッチが当たっていない",
+    ).toBeDefined();
+  });
+
+  it("単価・tier・contextWindow・maxTokens・thinkingLevelMap は pi-ai 1.10.0 の openai.json の値", () => {
+    expect(entry).toMatchObject({
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      reasoning: true,
+      cost: {
+        input: 8,
+        output: 40,
+        cacheRead: 0.4,
+        cacheWrite: 10,
+        tiers: [
+          { inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+        ],
+      },
+      contextWindow: 272_000,
+      maxTokens: 128_000,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+      },
+    });
+  });
+
+  it("api・provider・baseUrl・input・compat・inputLimits・type は gateway カタログの gpt-6.2-astra と同じ", () => {
+    expect(entry).toMatchObject({
+      api: "openai-responses",
+      provider: "cloudflare-ai-gateway",
+      baseUrl:
+        "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
+      type: "chat",
+    });
+    for (const key of ["api", "provider", "baseUrl", "input", "compat", "inputLimits", "type"]) {
+      expect(entry?.[key], key).toEqual(astra62?.[key]);
+    }
+    // 項目の鍵は写した分だけ（余計な項目を足していない）
+    expect(Object.keys(entry ?? {}).sort()).toEqual(Object.keys(astra62 ?? {}).sort());
+  });
+
+  it("modelInfo（models_list・見積もりの単価）はパッチの値。ログでの確定は他の gateway カタログのモデルと同じ", () => {
+    expect(modelInfo("openai/gpt-6.3-astra")).toMatchObject({
+      id: "openai/gpt-6.3-astra",
+      source: "cloudflare-ai-gateway",
+      provider: "openai",
+      api: "openai-responses",
+      contextWindow: 272_000,
+      reasoning: true,
+      toolCalling: true,
+      gatewayLogCostTrusted: true,
+    });
+    expect(gatewayLogCostTrusted("openai/gpt-6.3-astra")).toBe(true);
+    expect(priceOverrideFor("openai/gpt-6.3-astra")).toBeUndefined();
+  });
+
+  it("パッチの元にした gpt-6.2-astra は元の値のまま。6.3 の項目は 1 つだけ", () => {
+    expect(astra62).toMatchObject({
+      id: "gpt-6.2-astra",
+      name: "GPT-6.2 Astra",
+      contextWindow: 1_050_000,
+    });
+    expect(
+      Object.values(CLOUDFLARE_AI_GATEWAY_MODELS).filter((m) => m.id.includes("6.3")),
+    ).toHaveLength(1);
+  });
+
+  it("既定の順序に入らないので、6.3-astra しか使えなくても既定には選ばれない（AGENT_MODEL に書けば既定になる）", () => {
+    expect(pickDefaultModel(undefined, ["openai/gpt-6.3-astra"])).toBeUndefined();
+    expect(pickDefaultModel("openai/gpt-6.3-astra", ["openai/gpt-6.3-astra"])).toBe(
+      "openai/gpt-6.3-astra",
+    );
+  });
 });
 
 describe("computeCostUsd", () => {
@@ -423,6 +535,7 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
       "openai/gpt-6.2-sol": "medium",
       "openai/gpt-6-astra": "low",
       "openai/gpt-6.2-astra": "low",
+      "openai/gpt-6.3-astra": "low",
       "openai/gpt-6.1-terra": "medium",
       // Gemini 4（決裁 04）: 思考は止められない。3 つとも low
       "google/gemini-4-carbon": "low",
@@ -472,6 +585,14 @@ describe("EFFORTS（モデルごとに固定した思考レベル）", () => {
     expect(supportedEfforts("anthropic/claude-fable-5-2")).toContain("max");
     expect(supportedEfforts("openai/gpt-6.2-astra")).not.toContain("off");
     expect(supportedEfforts("openai/gpt-6.2-astra")).not.toContain("minimal");
+    // gpt-6.3-astra（決裁 07）も 6.2-astra と同じ（off と minimal は不可、max まで）
+    expect(supportedEfforts("openai/gpt-6.3-astra")).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
     expect(supportedEfforts("openai/gpt-6.2-sol")).not.toContain("off"); // 6.1-sol と同じ（6-sol だけ off 可）
     expect(supportedEfforts("openai/gpt-6.1-terra")).toContain("off");
     for (const id of ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra"]) {
@@ -654,6 +775,7 @@ describe("Workers AI のモデル（D10b。無料プランで使えるものだ�
     expect(piModelId("anthropic/claude-fable-5-2")).toBe("anthropic/claude-fable-5.2");
     expect(piModelId("openai/gpt-6.2-sol")).toBe("openai/gpt-6.2-sol");
     expect(piModelId("openai/gpt-6.2-astra")).toBe("openai/gpt-6.2-astra");
+    expect(piModelId("openai/gpt-6.3-astra")).toBe("openai/gpt-6.3-astra");
     expect(piModelId("openai/gpt-6.1-terra")).toBe("openai/gpt-6.1-terra");
     // Gemini は rovo の id のまま（rovo の層が google-ai-studio に送るときに gemini-4-* へ直す）
     expect(piModelId("google/gemini-4-hydrogen")).toBe("google/gemini-4-hydrogen");
@@ -692,10 +814,11 @@ describe("既定のモデルの順序（D10b）", () => {
       "openai/gpt-6-astra",
     ]);
     // fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
-    // Gemini 4 の 3 つも入れない（決裁 04。実機の任務で確かめるまで）
+    // gpt-6.3-astra も入れない（決裁 07。パッチで足したモデル）。Gemini 4 の 3 つも入れない（決裁 04。実機の任務で確かめるまで）
     const notInOrder = [
       "openai/gpt-6.2-sol",
       "openai/gpt-6.2-astra",
+      "openai/gpt-6.3-astra",
       "openai/gpt-6.1-terra",
       "google/gemini-4-carbon",
       "google/gemini-4-neon",

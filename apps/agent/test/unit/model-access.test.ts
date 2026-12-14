@@ -153,6 +153,33 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
     }, 30_000);
   }
 
+  // 決裁 07: gpt-6.3-astra は pi-ai 1.9.1 の gateway カタログに無く、patches/ のパッチ（pnpm の patchedDependencies）で
+  // 1 項目を足している（出典は pi-ai 1.10.0 の openai.json。patches/README.md）。agents の createAI はこのカタログで /run の
+  // カタログの id を決めるので、パッチが当たっていないと registry に無い素のモデルになり、provider-native に落ちる（または解決できない）。
+  // 上流の gateway カタログに載った版に上げたら、パッチを消す（この試験はそのまま通るはず）
+  it("openai/gpt-6.3-astra: /run（binding の run）に model openai/gpt-6.3-astra・openaiEndpoint /v1/responses で届き、provider-native に落ちない", async () => {
+    const id = "openai/gpt-6.3-astra";
+    const { binding, calls, gatewayCalls } = fakeAI(failing);
+    const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });
+    const model = access.model(id);
+    expect(model).toMatchObject({
+      id: "openai/gpt-6.3-astra",
+      provider: "cloudflare",
+      api: "openai-responses",
+      contextWindow: 272_000,
+      maxTokens: 128_000,
+    });
+    await access.provider.streamSimple(model, context(), { maxTokens: 10 }).result();
+    expect(gatewayCalls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.model).toBe("openai/gpt-6.3-astra");
+    expect(calls[0]?.options).toMatchObject({
+      gateway: { id: "gw-1" },
+      openaiEndpoint: "/v1/responses",
+      returnRawResponse: true,
+    });
+  }, 30_000);
+
   it("Anthropic の rovo の id（ハイフン表記）をそのまま createAI に渡すと解決できない（piModelId が要る理由）", () => {
     const { binding } = fakeAI(failing);
     const access = createModelAccess({ AI: binding as never, AI_GATEWAY_ID: "gw-1" });

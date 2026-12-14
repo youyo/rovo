@@ -7,3 +7,5 @@ allowBuilds:
   workerd: true
   "@google/genai": false
   protobufjs: false
+patchedDependencies:
+  '@earendil-works/pi-ai@1.9.1': patches/@earendil-works__pi-ai@1.9.1.patch

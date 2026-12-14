@@ -162,6 +162,14 @@ describe("許可リストとカタログ", () => {
     ]);
   });
 
+  it("haiku-5-5 の単価はカタログから正の数で取れ、output は input より高い（USD / 100万トークン）", () => {
+    const price = modelInfo("anthropic/claude-haiku-5-5")?.price;
+    if (!price) throw new Error("claude-haiku-5-5 missing");
+    expect(price.inputPerMTok).toBeGreaterThan(0);
+    expect(price.outputPerMTok).toBeGreaterThan(0);
+    expect(price.outputPerMTok).toBeGreaterThan(price.inputPerMTok);
+  });
+
   it("OpenAI の上位 tier（272k 超）もキャッシュの単価まで持ち、費用は tier の単価で全体に掛かる（gpt-6.1-sol）", () => {
     const price = modelInfo("openai/gpt-6.1-sol")?.price;
     if (!price) throw new Error("gpt-6.1-sol missing");

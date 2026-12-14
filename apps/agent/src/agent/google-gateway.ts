@@ -20,6 +20,7 @@ import { ALLOWED_MODEL_IDS, modelInfo, piModelSpecOf } from "@rovo/models";
  *   そこで pi-ai の google-generative-ai の transport（@google/genai の SDK。fetch を外から渡せる）をそのまま使い、その fetch を
  *   AI バインディングの AI.gateway(<AI_GATEWAY_ID>).run({ provider: "google-ai-studio", endpoint, headers, query }) に向ける。
  *   鍵は AI Gateway の Provider Keys（google-ai-studio、alias default）にあり、Worker は持たない。
+ *   agents 0.35.1 以降の createAI は Gemini の経路を持つが、rovo はこの層を使い続け、registry の Gemini もこの層のものだけにする（ADR-06）。
  * - 認証ヘッダー: pi の transport は apiKey が無いと投げるので仮の値を渡し、SDK が付ける x-goog-api-key などは fetch で必ず落とす
  *   （送るのは content-type と cf-aig-metadata だけ。許可リスト）。残すと Gateway が保存した鍵を差し込まない。
  * - 送り先は AI Studio の host の、このモデルの generateContent / streamGenerateContent（?alt=sse）だけ。それ以外は送らずに失敗する。
@@ -291,12 +292,34 @@ function createGoogleStreams(env: { AI: Ai; AI_GATEWAY_ID?: string }): {
 }
 
 /**
- * createAI の provider に Gemini を足した Provider。registry（getModels）に Gemini を載せ、api が google-generative-ai の
- * モデルだけ createGoogleStreams に振り分ける。それ以外は元の provider のまま。
+ * createAI の provider に Gemini を足した Provider。registry（getModels・getAllModels）に Gemini を載せ、api が
+ * google-generative-ai のモデルだけ createGoogleStreams に振り分ける。それ以外は元の provider のまま。
+ *
+ * agents 0.35.1 以降の createAI は、registry に google/gemini-* を自前で載せる（許可リストに無いものや、inputLimits つきの
+ * 別の定義を含む）。pi-ai の Models.getModel は最初の一致を返すので、元の一覧から google-generative-ai のモデルと rovo の
+ * Gemini と同じ id を除いてから rovo の分を足す（ADR-06。registry から引ける Gemini は rovo が組んだものだけにする）。
  */
 export function withGoogle(inner: Provider, env: { AI: Ai; AI_GATEWAY_ID?: string }): Provider {
   const google = createGoogleStreams(env);
   const models = googleModels();
+  const ownIds = new Set(models.map((m) => m.id));
+  /** 元の一覧の配列（参照）が変わらない間は、除いた結果を使い回す（getModels は Models.getModel のたびに呼ばれる） */
+  const merged = <M extends { id: string; api: string }>(): ((list: readonly M[]) => M[]) => {
+    let source: readonly M[] | undefined;
+    let result: M[] = [];
+    return (list) => {
+      if (list !== source) {
+        source = list;
+        result = [
+          ...list.filter((m) => m.api !== GOOGLE_API && !ownIds.has(m.id)),
+          ...(models as unknown as M[]),
+        ];
+      }
+      return result;
+    };
+  };
+  const chat = merged<Model<Api>>();
+  const every = merged<ReturnType<NonNullable<Provider["getAllModels"]>>[number]>();
   return new Proxy(inner, {
     get(target, key) {
       if (key === "stream") {
@@ -311,10 +334,10 @@ export function withGoogle(inner: Provider, env: { AI: Ai; AI_GATEWAY_ID?: strin
             ? google.streamSimple(model, context, options)
             : target.streamSimple(model, context, options);
       }
-      if (key === "getModels") return () => [...target.getModels(), ...models];
+      if (key === "getModels") return () => chat(target.getModels());
       if (key === "getAllModels") {
         const all = target.getAllModels?.bind(target);
-        return all ? () => [...all(), ...models] : undefined;
+        return all ? () => every(all()) : undefined;
       }
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;

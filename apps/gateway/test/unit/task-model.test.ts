@@ -109,6 +109,8 @@ describe("モデルごとの思考レベル（effort。gateway の解釈）", ()
     expect(effortOf({}, "openai/gpt-6.2-sol")).toBe("medium");
     expect(effortOf({}, "openai/gpt-6.2-astra")).toBe("low");
     expect(effortOf({}, "openai/gpt-6.1-terra")).toBe("medium");
+    // gpt-6.3-astra（決裁 07。パッチで gateway カタログに足したモデル）も 6.2-astra と同じ low
+    expect(effortOf({}, "openai/gpt-6.3-astra")).toBe("low");
     expect(
       effortOf(
         { MODEL_EFFORTS: "anthropic/claude-sonnet-5-5=medium,anthropic/claude-haiku-5-5=off" },

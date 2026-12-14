@@ -20,6 +20,7 @@ describe("モデル単価表", () => {
       "openai/gpt-6-astra",
       "openai/gpt-6.2-sol",
       "openai/gpt-6.2-astra",
+      "openai/gpt-6.3-astra",
       "openai/gpt-6.1-terra",
     ]) {
       expect(priceFor(id, false), id).toBeDefined();

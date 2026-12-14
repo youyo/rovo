@@ -16,7 +16,7 @@ gateway と web の Worker は `agents` の状態を持たない（gateway が�
 
 ### 終わったタスクは移行しない
 
-終端（完了・失敗・取消し・予算超過）に達したタスクは、Pi の Harness を開かずに結果を返す（agent は終端の Durable Object に Pi を載せない）。新しい版では何も書かれないので、終わったタスクの `task_result` や `task_wait` を読んでも移行は起きず、今までと同じ内容が返る。そのタスクに残ったジョブ（期限・見張り・Pi の wake）は、Pi を開かずに消える。前の版で書いた Durable Object の状態を開く `apps/agent/test/unit/agent-do-pi13-upgrade.test.ts` で確かめている。
+終端（完了・失敗・取消し・予算超過）に達したタスクは、Pi の Harness を開かずに結果を返す（agent は終端の Durable Object に Pi を載せない）。新しい版では何も書かれないので、終わったタスクの `task_result` や `task_wait` を読んでも移行は起きず、今までと同じ内容が返る。そのタスクに残ったジョブ（期限・見張り・Pi の wake）は、Pi を開かずに消える。前の版で書いた Durable Object の状態を開く `apps/agent/test/unit/agent-do-pi18-upgrade.test.ts` と `apps/agent/test/unit/agent-do-pi13-upgrade.test.ts` で確かめている。
 
 新しい agent が触るのは、動き始めたときに実行中・回答待ちのタスク。下の手順で、切り替えの前にそういうタスクが無い状態にするので、新しい agent が最初に進めるタスクは運用者自身の動作確認になる。
 

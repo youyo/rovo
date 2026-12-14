@@ -382,11 +382,19 @@ describe("対照: 1.8.0 の回答待ちの DO（終端ではない）に 1.9.1 �
     const fx = newFixture("pi18-waiting", waitingScript());
     const base = getAgentTestOverrides(env as never, fx.name);
     const blocks: (string[][] | undefined)[] = [];
+    const signatures: string[][] = [];
     setAgentTestOverrides(fx.name, {
       ...base,
       onModelCall: (ctx) => {
         base.onModelCall?.(ctx);
         blocks.push(ctx?.assistantBlocks);
+        signatures.push(
+          (ctx?.assistantMessages ?? []).flatMap((m) =>
+            m.content.flatMap((c) =>
+              c.type === "thinking" && c.thinkingSignature ? [c.thinkingSignature] : [],
+            ),
+          ),
+        );
       },
     });
     const pi = await restored(fx, waitingDb);
@@ -404,6 +412,8 @@ describe("対照: 1.8.0 の回答待ちの DO（終端ではない）に 1.9.1 �
       ["thinking", "toolCall"],
       ["thinking", "toolCall"],
     ]);
+    // 種類だけでなく、1.8.0 で保存した思考の署名そのものが 1.9.1 の transcript に残る
+    expect(signatures).toEqual([["sig-waiting-1", "sig-waiting-2"]]);
     expect(fx.modelCalls.userTexts[0]?.join("\n")).toContain("sqlite");
     // 1.9.1 で Pi が pi.live を書いた（v4 へ戻せない移行。history が latest なので v3 の base は残らない）。
     // SQL のスキーマは 3 のまま

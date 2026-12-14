@@ -16,7 +16,7 @@ The gateway and web Workers do not keep `agents` state (the gateway uses only th
 
 ### Finished tasks are not migrated
 
-A task that already reached a final state (completed, failed, cancelled, budget exceeded) returns its result without opening Pi's Harness: the agent keeps Pi out of a finished Durable Object. Nothing is written in the new format for it, so reading `task_result` or `task_wait` on a finished task does not trigger any migration and returns what it returned before. Leftover jobs of such a task (its deadline, its watchdog and Pi's wake-up) are removed without opening Pi. This is covered by `apps/agent/test/unit/agent-do-pi13-upgrade.test.ts`, which opens Durable Object state written by the previous versions.
+A task that already reached a final state (completed, failed, cancelled, budget exceeded) returns its result without opening Pi's Harness: the agent keeps Pi out of a finished Durable Object. Nothing is written in the new format for it, so reading `task_result` or `task_wait` on a finished task does not trigger any migration and returns what it returned before. Leftover jobs of such a task (its deadline, its watchdog and Pi's wake-up) are removed without opening Pi. This is covered by `apps/agent/test/unit/agent-do-pi18-upgrade.test.ts` and `apps/agent/test/unit/agent-do-pi13-upgrade.test.ts`, which open Durable Object state written by the previous versions.
 
 What the new agent does touch is a task that is running or waiting for an answer when it starts. The procedure below makes sure there is no such task before the switch, so the first task the new agent advances is your own smoke test.
 

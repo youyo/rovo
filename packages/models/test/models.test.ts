@@ -199,6 +199,14 @@ describe("許可リストとカタログ", () => {
 describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。手書きの上書きは無い）", () => {
   const usd = (n: number) => n / 1e6;
 
+  it("gpt-6.1-terra の入力・出力単価はともに正で、出力単価は入力単価より高い", () => {
+    const price = modelInfo("openai/gpt-6.1-terra")?.price;
+    if (!price) throw new Error("gpt-6.1-terra missing");
+    expect(price.inputPerMTok).toBeGreaterThan(0);
+    expect(price.outputPerMTok).toBeGreaterThan(0);
+    expect(price.outputPerMTok).toBeGreaterThan(price.inputPerMTok);
+  });
+
   it("claude-fable-5-2: 8 / 40 / cacheRead 0.2 / cacheWrite 10 で tier なし。fable-5-1（10 / 50）より安い", () => {
     expect(modelInfo("anthropic/claude-fable-5-2")).toMatchObject({
       provider: "anthropic",

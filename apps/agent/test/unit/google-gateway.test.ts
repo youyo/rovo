@@ -1,8 +1,9 @@
 import { type AssistantMessage, createModels, normalizeContext } from "@earendil-works/pi-ai";
 import { str } from "@earendil-works/pi-schema";
-import { computeCostUsd, modelInfo } from "@rovo/models";
+import { ALLOWED_MODEL_IDS, computeCostUsd, modelInfo } from "@rovo/models";
+import { createAI } from "agents/models/pi-ai";
 import { describe, expect, it } from "vitest";
-import { googleGatewayFetch } from "../../src/agent/google-gateway";
+import { googleGatewayFetch, googleModel } from "../../src/agent/google-gateway";
 import { createModelAccess, sessionModelRef } from "../../src/agent/model-access";
 import { runModelStep } from "../../src/model-step";
 import { applyConsultCacheControl } from "../../src/pi/consult-cache";
@@ -159,6 +160,85 @@ describe("Gemini のモデル（rovo の側で組む Pi の Model）", () => {
   it("許可リストに無い Gemini（argon）は model() が投げる（使えない）", () => {
     const { binding } = fakeAI(toolCallResponse);
     expect(() => access(binding).model("google/gemini-4-argon")).toThrow();
+  });
+});
+
+// ADR-06: agents 0.35.1 以降の createAI は、provider の registry に google/gemini-* を自前で載せる（inputLimits つき）。
+// pi-ai の Models.getModel は最初の一致を返すので、rovo の Gemini（googleModels()）の前に agents の分があると、Pi の
+// セッションは agents のオブジェクトを使う（PRICE_OVERRIDES や画像の扱いが rovo の定義からずれる）。registry から引ける
+// google-generative-ai のモデルは rovo が組んだものだけで、許可リストに無い Gemini は引けないことを、入口ごとに固定する。
+describe("ADR-06: registry の Gemini は rovo が組んだものだけ（agents の google/ と二重にならない）", () => {
+  const GOOGLE_IDS = ALLOWED_MODEL_IDS.filter(
+    (id) => modelInfo(id)?.api === "google-generative-ai",
+  );
+  const NOT_ALLOWED = ["google/gemini-4-argon", "google/gemini-3.1-pro", "google/gemini-2.5-pro"];
+
+  /** registry の一覧（Gemini の部分）が rovo の googleModel と同じ定義で、各 id がちょうど 1 件であること */
+  function expectRovoGeminiOnly(label: string, list: readonly { id: string; api: string }[]) {
+    const gemini = list.filter((m) => m.api === "google-generative-ai");
+    expect(gemini.map((m) => m.id).sort(), label).toEqual([...GOOGLE_IDS].sort());
+    for (const m of gemini) {
+      expect(m, `${label}: ${m.id}`).not.toHaveProperty("inputLimits");
+      expect(m, `${label}: ${m.id}`).toStrictEqual(googleModel(m.id));
+    }
+    for (const id of NOT_ALLOWED) {
+      expect(
+        list.some((m) => m.id === id),
+        `${label}: ${id}`,
+      ).toBe(false);
+    }
+  }
+
+  for (const [name, wrap] of [
+    ["createModelAccess の provider", (p: ReturnType<typeof access>["provider"]) => p],
+    [
+      "guardProvider 越し（AgentDO と同じ組み方）",
+      (p: ReturnType<typeof access>["provider"]) =>
+        guardProvider(p, async () => ({ maxTokens: 300, metadata: {} })),
+    ],
+  ] as const) {
+    it(`${name}: getModels・getAllModels の Gemini は rovo の googleModel だけ`, () => {
+      const { binding } = fakeAI(toolCallResponse);
+      const provider = wrap(access(binding).provider);
+      expectRovoGeminiOnly("getModels", provider.getModels());
+      const all = provider.getAllModels?.();
+      expect(all).toBeDefined();
+      expectRovoGeminiOnly("getAllModels", all ?? []);
+    });
+
+    it(`${name}: Models の各入口（getModel・getModelOfType・getAvailable・getAllAvailable）で rovo の Gemini を引き、許可外は引けない`, async () => {
+      const { binding } = fakeAI(toolCallResponse);
+      const models = createModels();
+      models.setProvider(wrap(access(binding).provider));
+      for (const id of GOOGLE_IDS) {
+        const ref = sessionModelRef(id);
+        const byId = models.getModel(ref.provider, ref.id);
+        expect(byId, id).not.toHaveProperty("inputLimits");
+        expect(byId, id).toStrictEqual(googleModel(id));
+        expect(models.getModelOfType("chat", ref.provider, ref.id), id).toStrictEqual(
+          googleModel(id),
+        );
+      }
+      for (const id of NOT_ALLOWED) {
+        expect(models.getModel("cloudflare", id), id).toBeUndefined();
+        expect(models.getModelOfType("chat", "cloudflare", id), id).toBeUndefined();
+      }
+      expectRovoGeminiOnly("getAvailable", await models.getAvailable("cloudflare"));
+      expectRovoGeminiOnly("getAllAvailable", await models.getAllAvailable("cloudflare"));
+    });
+  }
+
+  it("Gemini 以外（Anthropic・OpenAI・Workers AI）の registry は createAI のものから変わらない", () => {
+    const { binding } = fakeAI(toolCallResponse);
+    const provider = access(binding).provider;
+    const inner = createAI({ binding: binding as never, id: "gw-1" }).provider;
+    const nonGemini = (list: readonly { id: string; api: string }[]) =>
+      list.filter((m) => m.api !== "google-generative-ai");
+    expect(nonGemini(provider.getModels())).toEqual(nonGemini(inner.getModels()));
+    expect(nonGemini(provider.getAllModels?.() ?? [])).toEqual(
+      nonGemini(inner.getAllModels?.() ?? []),
+    );
+    expect(nonGemini(provider.getModels()).length).toBeGreaterThan(0);
   });
 });
 

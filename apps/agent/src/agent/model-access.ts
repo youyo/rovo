@@ -21,13 +21,16 @@ export function createModelAccess(env: { AI?: Ai; AI_GATEWAY_ID?: string }): {
 } {
   if (!env.AI) throw new Error("AI binding is not configured");
   const ai = createAI({ binding: withResponsesSseFix(env.AI), id: env.AI_GATEWAY_ID || undefined });
-  // Gemini（決裁 04）は createAI が通せないので、rovo の薄い層（google-gateway.ts）に振り分ける。同じ 1 つの Provider にまとめ、
-  // 呼び出し側（AgentDO）が guardProvider で包む（guard の外に出る経路を作らない）
+  // Gemini（決裁 04）は rovo の薄い層（google-gateway.ts）に振り分ける。同じ 1 つの Provider にまとめ、呼び出し側（AgentDO）が
+  // guardProvider で包む（guard の外に出る経路を作らない）。agents 0.35.1 以降の createAI も google/ を registry に載せるが、
+  // rovo の層のものだけを残す（ADR-06）。許可リストに無い google/ の id も createAI には渡さず googleModel で拒否する
   const binding = env.AI;
   return {
     provider: withGoogle(ai.provider, { AI: binding, AI_GATEWAY_ID: env.AI_GATEWAY_ID }),
     model: (id) =>
-      providerOf(id) === "google" ? googleModel(id) : (ai(piModelId(id)) as Model<Api>),
+      providerOf(id) === "google" || id.startsWith("google/")
+        ? googleModel(id)
+        : (ai(piModelId(id)) as Model<Api>),
   };
 }
 

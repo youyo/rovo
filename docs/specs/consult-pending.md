@@ -98,7 +98,14 @@ D の要点:
 `tools` を指定した consult は、UserDO が裏でモデルとの往復（道具の実行を含む）を回す（`docs/specs/design.md` の D10「道具（tools）」）。pending と `consult_result` の仕組みはそのまま使う。
 
 - 予約額は `CONSULT_TOOLS_BUDGET_USD`（既定 2.5）。予約の行（`task_budget`）の `consult_tools = 1` で、道具つきと分かる。
-- 裏の上限は 10 分（`CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS`。1 歩は 120 秒まで）、期限切れは 15 分（`CONSULT_TOOLS_STALE_AFTER_MS`）。道具なしは今までどおり 5 分と 10 分。
+- 裏の上限は 10 分（`CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS`）、期限切れは 15 分（`CONSULT_TOOLS_STALE_AFTER_MS`）。道具なしは今までどおり 5 分と 10 分。1 歩は時間では切らない（下の「1 歩の見張り」）。
+- **1 歩の見張り（ADR-08、2026-12 決定）**: 以前は gateway が 1 歩を `Promise.race` で 120 秒待ち、切れると上流を止めずに捨てていた（上流は成功して課金されたのに、予約額で精算され `upstream_unavailable` になった）。今は次のとおり。
+  - 進み = pi-ai のストリームのイベント 1 つ（種類を問わない）。AgentDO（`runModelStep` の `watch`）は、最初のイベントのあと間が 120 秒（`CONSULT_IDLE_MS`）あいたら、provider に渡した `signal` を abort して上流も止める。最初のイベントまでは全体の期限だけで見る。
+  - gateway は各歩の依頼に `deadlineMs`（裏の上限までの残り時間から余裕を引いた ms。任意の項目）を渡し、それより長く待つ（`consultStepTimes`。不変条件: AgentDO が止める時刻 < `deadlineMs` < gateway の待ち < 裏の上限）。AgentDO は `deadlineMs` の少し手前で自分から止める。gateway の `Promise.race` は、古い agent や止めても返らないときの backstop として残す。古い gateway は `deadlineMs` を渡さず、古い agent は無視する。
+  - 止めたのと同時に完成した答えが届いたら、答えを使う。
+  - 自分で止めた歩は、部分の usage があっても実費として確定せず、予約額（道具つきは予約の残り）・estimated で精算する（`ConsultResult` の `stopped: "idle" | "deadline"`、code は `model_error`）。実費は AI Gateway のログの再精算で後から直る。クライアントには `upstream_unavailable` と、理由ごとの固定文（進みが止まった／時間が足りなかった → `max_output_tokens` か `effort` を下げる）を返す。
+  - 歩ごとに、最初のイベントまでの時間とイベントの間の最大値（ms）を `consult_step_timing` のログに残す（数値と consultId だけ）。
+  - タスクのレビューのモデル呼び出しは対象外（今までどおり 120 秒の `Promise.race`）。
 - 上限を過ぎたら、以後の歩・道具を呼ばずに予約額で精算する（`estimated`）。
 - web_fetch の本文は約 20,000 文字かつ 24,000 バイトまでなので、日本語などの 3 バイト文字の本文は約 8,000 文字で切れる（仕様として受け入れる）。
 - 古い agent と新しい gateway が混ざったときは、道具の呼び出しが返らないので道具が使われないだけで、安全側に倒れる（仕様として許容する。デプロイの順序は web → agent → gateway）。

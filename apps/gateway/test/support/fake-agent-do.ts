@@ -90,6 +90,11 @@ export type ConsultScriptStep = {
   toolCalls?: { name: string; arguments: Record<string, unknown> }[];
   /** 道具つきの consult: 途中の会話の道具の結果（とたたんだ user の文）を text の後ろに付けて返す（E2E が中身を確かめる） */
   echoTranscript?: boolean;
+  /**
+   * 本物の AgentDO の 1 歩の見張り（ADR-08）の再現: 依頼の deadlineMs の 9 割で「期限で止めた」失敗（予約額・estimated・
+   * stopped: deadline）を返す。deadlineMs が無ければ 30 秒黙ってから同じ失敗を返す
+   */
+  stopAtDeadline?: boolean;
 };
 
 const STATE_KEY = "fake-agent-state";
@@ -484,6 +489,18 @@ export class FakeAgentDO extends DurableObject {
     this.save();
     const turn = (req.transcript ?? []).filter((m) => m.role === "assistant").length;
     const step = this.consultScripts.get(req.messages[0]?.content ?? "")?.[turn];
+    if (step?.stopAtDeadline) {
+      const wait = req.deadlineMs !== undefined ? req.deadlineMs * 0.9 : 30_000;
+      await new Promise((r) => setTimeout(r, wait));
+      return {
+        ok: false,
+        code: "model_error",
+        message: "fake consult stopped",
+        costUsd: req.budgetUsd,
+        costEstimated: true,
+        stopped: "deadline",
+      };
+    }
     if (step?.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
     if (step?.fail) {
       return {

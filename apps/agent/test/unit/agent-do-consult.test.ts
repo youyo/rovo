@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAgentTestOverrides, setAgentTestOverrides } from "../../src/agent/deps";
 import type { ConsultRequest, ConsultResult } from "../../src/agent/types";
+import { consultStepStopTimes, consultStepWatchTimes } from "../../src/agent-do";
 
 afterEach(() => clearAgentTestOverrides());
 
@@ -483,6 +484,162 @@ describe("AgentDO.consult", () => {
           ok: false,
           code: "model_error",
         });
+      }
+    });
+  });
+
+  describe("1 歩の見張り（ADR-08。進みが止まった・期限を過ぎたら上流も止める）", () => {
+    it("consultStepWatchTimes: 自分で止める時刻 + grace は、gateway が渡した期限より必ず前（短い期限でも）", () => {
+      for (const given of [1, 10, 100, 400, 1_000, 60_000, 290_000, 590_000]) {
+        const t = consultStepWatchTimes(given);
+        expect(t.deadlineMs, String(given)).toBeGreaterThan(0);
+        expect(t.graceMs, String(given)).toBeGreaterThan(0);
+        expect(t.deadlineMs + t.graceMs, String(given)).toBeLessThan(given);
+      }
+      // 長い期限では 5 秒手前で止め、grace は 1 秒
+      expect(consultStepWatchTimes(290_000)).toEqual({ deadlineMs: 285_000, graceMs: 1_000 });
+    });
+
+    it("最初のイベントのあと進みが止まったら止め、部分の usage が返っても予約額・見積もりで精算させる（stopped: idle）", async () => {
+      const t = setup({ budgetUsd: 0.5 });
+      setAgentTestOverrides(t.name, { consultIdleMs: 50 });
+      // 最初のイベント（start）のあと黙る。abort されると、中断と部分の usage（入力 500・出力 3）を返す
+      await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+        { text: "never", delayMs: 3_000, usage: { input: 500, output: 3 } },
+      ]);
+      const r = await t.stub.consult(t.request);
+      expect(r).toMatchObject({
+        ok: false,
+        code: "model_error",
+        costUsd: 0.5,
+        costEstimated: true,
+        stopped: "idle",
+      });
+    });
+
+    it("gateway が渡した期限（deadlineMs）の少し手前で自分から止め、予約額・見積もりで精算させる（stopped: deadline）", async () => {
+      const t = setup({ budgetUsd: 0.5, deadlineMs: 400 });
+      await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+        { text: "never", delayMs: 5_000, usage: { input: 500, output: 3 } },
+      ]);
+      const startedAt = Date.now();
+      const r = await t.stub.consult(t.request);
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      expect(r).toMatchObject({
+        ok: false,
+        code: "model_error",
+        costUsd: 0.5,
+        costEstimated: true,
+        stopped: "deadline",
+      });
+    });
+
+    it("止めたのと同時に完成した答えが届いたら、答えは返すが、費用は予約額・見積もり（usage の有無にかかわらず）", async () => {
+      const t = setup({ budgetUsd: 0.5 });
+      setAgentTestOverrides(t.name, { consultIdleMs: 50 });
+      await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+        {
+          text: "late answer",
+          delayMs: 3_000,
+          completeOnAbort: true,
+          usage: { input: 500, output: 3 },
+        },
+      ]);
+      const r = asOk(await t.stub.consult(t.request));
+      expect(r.text).toBe("late answer");
+      expect(r.costUsd).toBe(0.5);
+      expect(r.costEstimated).toBe(true);
+    });
+
+    it("gateway が締め切りの時刻（deadlineAt）も渡したら、往路の遅れを差し引いて、早い方で止める", async () => {
+      // 往路で遅れて、受け取った時点では締め切りまで 300ms しか残っていない（相対の deadlineMs は 5 秒のまま）
+      const t = setup({ budgetUsd: 0.5, deadlineMs: 5_000, deadlineAt: Date.now() + 300 });
+      await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+        { text: "never", delayMs: 5_000, usage: { input: 500, output: 3 } },
+      ]);
+      const startedAt = Date.now();
+      const r = await t.stub.consult(t.request);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(r).toMatchObject({
+        ok: false,
+        stopped: "deadline",
+        costUsd: 0.5,
+        costEstimated: true,
+      });
+    });
+
+    it("consultStepStopTimes: 往路の遅れと時計のずれがあっても、止める時刻 + grace < gateway の待ち < 裏の上限（道具つき・道具なし）", () => {
+      // gateway の consultStepTimes と同じ式（apps/gateway/src/consult-tools.ts）: 期限 = 残り − 10 秒、待ち = 残り − 5 秒。
+      // 残りが 30 秒未満なら歩を始めないので、30 秒以上だけを見る
+      const gateway = (remaining: number) => ({
+        deadlineMs: remaining - 10_000,
+        waitMs: remaining - 5_000,
+      });
+      for (const remaining of [30_000, 31_000, 60_000, 300_000, 600_000]) {
+        // 道具つきは待ち、道具なしは裏の上限（= remaining）が相手。厳しい方（待ち）で確かめる
+        const g = gateway(remaining);
+        const sentAt = 1_000_000;
+        for (const transit of [0, 2_000]) {
+          for (const skew of [-3_000, 0, 3_000]) {
+            // agent の時計は送り手より skew だけ進んでいる（負なら遅れている）
+            const receivedAt = sentAt + transit;
+            const t = consultStepStopTimes(
+              { deadlineMs: g.deadlineMs, deadlineAt: sentAt + g.deadlineMs },
+              receivedAt + skew,
+            );
+            if (!t) throw new Error("no deadline");
+            const stopAt = receivedAt + t.deadlineMs + t.graceMs;
+            expect(stopAt - sentAt, `${remaining}/${transit}/${skew}`).toBeLessThan(g.waitMs);
+            expect(g.waitMs).toBeLessThan(remaining);
+          }
+        }
+      }
+      // 締め切りの時刻が無ければ（古い gateway）相対だけ。どちらも無い・壊れていれば undefined
+      expect(consultStepStopTimes({ deadlineMs: 290_000 }, 0)).toEqual(
+        consultStepWatchTimes(290_000),
+      );
+      expect(consultStepStopTimes({}, 0)).toBeUndefined();
+      expect(
+        consultStepStopTimes({ deadlineMs: Number.NaN, deadlineAt: Number.NaN }, 0),
+      ).toBeUndefined();
+    });
+
+    it("進み続けていれば止めない。壊れた deadlineMs は無視する（古い gateway と同じ）", async () => {
+      for (const deadlineMs of [undefined, Number.NaN, -1, 0, "300" as unknown as number]) {
+        const t = setup(deadlineMs === undefined ? {} : { deadlineMs });
+        await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+          { text: "fine", delayMs: 100, usage: { input: 10, output: 5 } },
+        ]);
+        const r = asOk(await t.stub.consult(t.request));
+        expect(r.text, String(deadlineMs)).toBe("fine");
+      }
+    });
+
+    it("歩ごとに、最初のイベントまでの時間とイベントの間の最大値（ms）を数値だけログに残す", async () => {
+      const log = vi.spyOn(console, "log");
+      try {
+        const t = setup();
+        await t.stub.setScript(t.request.messages[0]?.content ?? "", [
+          { text: "fine", usage: { input: 10, output: 5 } },
+        ]);
+        asOk(await t.stub.consult(t.request));
+        const entry = log.mock.calls
+          .map((c) => c[0] as Record<string, unknown>)
+          .find((v) => typeof v === "object" && v?.event === "consult_step_timing");
+        expect(entry).toMatchObject({
+          event: "consult_step_timing",
+          consultId: t.name,
+          firstEventMs: expect.any(Number),
+          maxGapMs: expect.any(Number),
+        });
+        // 本文・利用者のデータは載せない
+        expect(JSON.stringify(entry)).not.toContain(t.question);
+        expect(JSON.stringify(entry)).not.toContain("fine");
+        expect(Object.keys(entry ?? {}).sort()).toEqual(
+          ["consultId", "event", "firstEventMs", "maxGapMs"].sort(),
+        );
+      } finally {
+        log.mockRestore();
       }
     });
   });

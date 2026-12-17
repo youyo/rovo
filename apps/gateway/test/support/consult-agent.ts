@@ -16,6 +16,7 @@ export type ConsultAgentFactory = (consultId: string) => {
 type Tunable = {
   consultAgent: ConsultAgentFactory;
   consultBackgroundTimeoutMs: number;
+  consultMinStepMs: number;
   env: unknown;
 };
 
@@ -78,6 +79,8 @@ export async function tuneUserDo(
     if (opts.agent) u.consultAgent = opts.agent;
     if (opts.backgroundTimeoutMs !== undefined) {
       u.consultBackgroundTimeoutMs = opts.backgroundTimeoutMs;
+      // 裏の上限を縮めるときは、歩を始める残り時間の下限（30 秒）も外す（短い上限でも AgentDO を呼ぶ）
+      u.consultMinStepMs = 0;
     }
     if (opts.envOverride) u.env = { ...(u.env as object), ...opts.envOverride };
   });

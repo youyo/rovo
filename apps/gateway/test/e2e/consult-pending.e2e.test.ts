@@ -222,6 +222,10 @@ describe("consult: pending と consult_result（E2E）", () => {
         error: { code: "upstream_unavailable", retry_after_seconds: 30 },
         cost_usd: 0.5,
       });
+      // 予約額で精算したので、実費の直り方と estimated_usd を添える（ADR-08 結論 4）
+      expect(String((failed.error as { message?: unknown }).message)).toMatch(
+        /^the consult is temporarily unavailable; retry later\. .*AI Gateway.*estimated_usd/,
+      );
       expect(await budget(client)).toMatchObject({
         reserved_usd: 0,
         spent_usd: 0.5,
@@ -233,6 +237,35 @@ describe("consult: pending と consult_result（E2E）", () => {
       expect(await budget(client)).toMatchObject({ spent_usd: 0.5, estimated_usd: 0.5 });
       expect(bodyOf(await result(client, String(pending.consult_id), 0))).toMatchObject({
         status: "failed",
+      });
+    } finally {
+      await client.close();
+    }
+  }, 40_000);
+
+  it("期限の受け渡し（ADR-08）: gateway が渡した期限の手前で agent が自分から止めると、裏の上限より先に、理由の固定文・予約額（estimated）の failed になる", async () => {
+    const { user, client } = await memberClient("stop");
+    try {
+      await setConsultTiming({ wait_ms: 300, background_timeout_ms: 3_000 });
+      const q = `pending e2e stop ${user.id}`;
+      // 偽の agent は、依頼の deadlineMs の 9 割で「期限で止めた」失敗を返す（deadlineMs が無ければ 30 秒黙る）
+      await setConsultScript(q, { stopAtDeadline: true });
+      const pending = bodyOf(await ask(client, q));
+      expect(pending.status).toBe("pending");
+      const failed = bodyOf(await result(client, String(pending.consult_id)));
+      expect(failed).toMatchObject({
+        status: "failed",
+        error: { code: "upstream_unavailable", retry_after_seconds: 30 },
+        cost_usd: 0.5,
+      });
+      const message = String((failed.error as { message?: unknown }).message);
+      expect(message).toContain("max_output_tokens");
+      expect(message).toContain("estimated_usd");
+      expect(await budget(client)).toMatchObject({
+        reserved_usd: 0,
+        spent_usd: 0.5,
+        estimated_usd: 0.5,
+        pending_consults: 0,
       });
     } finally {
       await client.close();

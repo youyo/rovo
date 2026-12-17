@@ -41,6 +41,8 @@ export interface ScriptStep {
   stopReason?: "length";
   /** 応答を返すまでの待ち（ms）。呼び出しの途中で cancel されるケースの再現用。abort しても応答は返る（usage が後から増える）。 */
   delayMs?: number;
+  /** delayMs と一緒に使う。abort されたら中断ではなく、完成した答えを少し後に返す（止めたのと同時に答えが届いたケースの再現） */
+  completeOnAbort?: boolean;
   /** 応答の message の api・provider・model（別のプロバイダーの応答の形を transcript に残す確認用。既定は scripted） */
   as?: { api: string; provider: string; model: string };
 }
@@ -291,6 +293,10 @@ export function createScriptedProvider(
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (step.completeOnAbort) {
+            setTimeout(emit, 10);
+            return;
+          }
           // 中断の応答が返るまで少し遅れる（abort の後に usage が確定する）
           setTimeout(() => {
             const aborted: AssistantMessage = { ...message, content: [], stopReason: "aborted" };

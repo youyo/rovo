@@ -87,6 +87,45 @@ const asOk = (r: ConsultResult) => {
   return r;
 };
 
+describe("AgentDO.consult: 道具つきの歩を止めたあとに届いた答え（ADR-08）", () => {
+  it("grace の間に道具の呼び出し（toolUse）で完成した応答が届いても答えとみなさず、止めた歩の失敗（予約額・estimated）にする。toolCalls は返さない", async () => {
+    const t = setup({ tools: TOOLS, budgetUsd: 0.9 });
+    setAgentTestOverrides(t.name, { consultIdleMs: 50 });
+    await t.stub.setScript(t.question, [
+      {
+        text: "let me search",
+        toolCall: { name: "web_search", arguments: { query: "q" } },
+        delayMs: 3_000,
+        completeOnAbort: true,
+        usage: { input: 500, output: 3 },
+      },
+    ]);
+    const r = await t.stub.consult(t.request);
+    expect(r).toMatchObject({
+      ok: false,
+      code: "model_error",
+      costUsd: 0.9,
+      costEstimated: true,
+      stopped: "idle",
+    });
+    expect(r).not.toHaveProperty("toolCalls");
+  });
+
+  it("grace の間に本文で完成した応答（stop）が届いたら、答えとして使う（費用は予約額・estimated）", async () => {
+    const t = setup({ tools: TOOLS, budgetUsd: 0.9 });
+    setAgentTestOverrides(t.name, { consultIdleMs: 50 });
+    await t.stub.setScript(t.question, [
+      { text: "final", delayMs: 3_000, completeOnAbort: true, usage: { input: 500, output: 3 } },
+    ]);
+    expect(await t.stub.consult(t.request)).toMatchObject({
+      ok: true,
+      text: "final",
+      costUsd: 0.9,
+      costEstimated: true,
+    });
+  });
+});
+
 describe("AgentDO.consult: 道具つきの 1 歩（#135）", () => {
   it("tools を渡すと、モデルに道具の定義を見せ、モデルが呼んだ道具を toolCalls（引数は JSON の文字列）で返す。実行はしない", async () => {
     const t = setup({ tools: TOOLS });

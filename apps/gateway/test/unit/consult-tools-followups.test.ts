@@ -68,7 +68,7 @@ function deps(
     consumeQuota: () => ({ ok: true }) as never,
     web,
     webPrices: { searchUsdPer1k: 0, fetchUsdPer1k: 0 },
-    stepTimeoutMs: 600_000,
+    remainingMs: () => 600_000,
     stopped: () => false,
     ...over,
   };

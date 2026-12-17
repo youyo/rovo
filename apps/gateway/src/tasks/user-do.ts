@@ -12,8 +12,9 @@ import {
   unavailableFailure,
 } from "../consult-answer";
 import {
-  CONSULT_STEP_TIMEOUT_MS,
+  CONSULT_MIN_STEP_MS,
   type ConsultToolsOutcome,
+  consultStepTimes,
   runConsultTools,
 } from "../consult-tools";
 import {
@@ -183,7 +184,7 @@ export const CONSULT_BACKGROUND_TIMEOUT_MS = 5 * 60 * 1000;
  */
 export const CONSULT_STALE_AFTER_MS = CONSULT_BACKGROUND_TIMEOUT_MS + 5 * 60 * 1000;
 /**
- * 道具つきの consult（#135）の裏の上限。モデルの往復（1 歩 120 秒まで × 最大 6 歩）と web の呼び出しを含む。
+ * 道具つきの consult（#135）の裏の上限。モデルの往復（最大 6 歩。1 歩は時間では切らず、AgentDO が進みの止まりと期限で止める。ADR-08）と web の呼び出しを含む。
  * 期限切れ（予約額で閉じる）も、これに合わせて延ばす（task_budget.consult_tools の行だけ）
  */
 export const CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS = 10 * 60 * 1000;
@@ -509,8 +510,10 @@ export class UserDO extends DurableObject<Env> {
   consultBackgroundTimeoutMs = CONSULT_BACKGROUND_TIMEOUT_MS;
   /** 道具つきの consult の裏の上限（Unit が差し替える） */
   consultToolsBackgroundTimeoutMs = CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS;
-  /** 道具つきの consult の 1 歩を待つ上限（Unit が差し替える） */
-  consultStepTimeoutMs = CONSULT_STEP_TIMEOUT_MS;
+  /** 道具つきの consult の 1 歩の時間の上限（Unit が差し替える。既定は無し = 裏の上限の残り時間まで。ADR-08） */
+  consultStepTimeoutMs: number | undefined = undefined;
+  /** consult の歩を始める残り時間の下限（ms。Unit が差し替える。ADR-08） */
+  consultMinStepMs = CONSULT_MIN_STEP_MS;
   /** 道具つきの consult が使う web（caller parent の WEB。Unit が差し替える） */
   consultWeb: () => WebPort | undefined = () => (this.env as unknown as { WEB?: WebPort }).WEB;
   /** consult の答えを待っている呼び出し（メモリのみ。UserDO が作り直されたら消える。正本は consult_answer の行） */
@@ -1817,10 +1820,12 @@ export class UserDO extends DurableObject<Env> {
       (t, i, all): t is ConsultToolName =>
         (t === "web_search" || t === "web_fetch") && all.indexOf(t) === i,
     );
-    // test のときだけ、E2E が裏の上限を縮める
+    // test のときだけ、E2E が裏の上限を縮める（縮めたときは、歩を始める残り時間の下限も外す）
+    const testBackgroundMs = (await testConsultTiming(this.env))?.backgroundTimeoutMs;
     const backgroundMs =
-      (await testConsultTiming(this.env))?.backgroundTimeoutMs ??
+      testBackgroundMs ??
       (tools.length > 0 ? this.consultToolsBackgroundTimeoutMs : this.consultBackgroundTimeoutMs);
+    const minStepMs = testBackgroundMs !== undefined ? 0 : this.consultMinStepMs;
     const state = this.ctx.storage.transactionSync((): "not_found" | "exists" | "started" => {
       const sql = this.ctx.storage.sql;
       if (
@@ -1845,7 +1850,7 @@ export class UserDO extends DurableObject<Env> {
     if (state === "not_found") return { ok: false, code: "not_found" };
     if (state === "started") {
       // 完了まで待つ。待つ間は未完了の RPC が DO を生かす。waitUntil は念のため（失敗を握りつぶさない処理なので例外は出ない）
-      this.ctx.waitUntil(this.runConsult(request, backgroundMs, tools));
+      this.ctx.waitUntil(this.runConsult(request, backgroundMs, tools, minStepMs));
       this.scheduleConsultDeadlineAlarm();
     }
     return { ok: true };
@@ -1859,11 +1864,16 @@ export class UserDO extends DurableObject<Env> {
     request: ConsultRequest,
     backgroundMs: number,
     tools: ConsultToolName[] = [],
+    /** 歩を始める残り時間の下限（ADR-08。これ未満なら AgentDO を呼ばない） */
+    minStepMs: number = this.consultMinStepMs,
   ): Promise<void> {
     let result: ConsultResult | undefined;
     let toolsOutcome: ConsultToolsOutcome | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    // 裏の上限の残り時間（各歩の期限の起点。ADR-08）。this.now() はテストで止めるので、実時間で数える
+    const startedAt = Date.now();
+    const remainingMs = () => backgroundMs - (Date.now() - startedAt);
     try {
       const work: Promise<ConsultResult | undefined> =
         tools.length > 0
@@ -1875,13 +1885,31 @@ export class UserDO extends DurableObject<Env> {
                 const p = parsePrices(this.env);
                 return { searchUsdPer1k: p.webUsdPer1kSearch, fetchUsdPer1k: p.webUsdPer1kFetch };
               })(),
-              stepTimeoutMs: this.consultStepTimeoutMs,
+              remainingMs,
+              minStepMs,
+              ...(this.consultStepTimeoutMs !== undefined
+                ? { stepTimeoutMs: this.consultStepTimeoutMs }
+                : {}),
               stopped: () => stopped,
             }).then((o) => {
               toolsOutcome = o;
               return o.result;
             })
-          : this.consultAgent(request.consultId).consult(request);
+          : backgroundMs < minStepMs
+            ? // 道具なしも同じ判定を通す: 残り時間が短すぎれば歩を始めない。モデルを呼んでいないので費用は 0
+              Promise.resolve<ConsultResult>({
+                ok: false,
+                code: "model_error",
+                message: "the consult step was not started",
+                costUsd: 0,
+              })
+            : // 道具なしも、裏の上限から決めた期限を渡す（AgentDO はその少し手前で自分から止める。下の Promise.race は backstop）
+              this.consultAgent(request.consultId).consult({
+                ...request,
+                deadlineMs: consultStepTimes(backgroundMs).deadlineMs,
+                // 締め切りの時刻も渡す（AgentDO は往路の遅れを差し引いて止める）
+                deadlineAt: startedAt + consultStepTimes(backgroundMs).deadlineMs,
+              });
       result = await Promise.race([
         work,
         new Promise<never>((_, reject) => {

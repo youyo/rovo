@@ -24,6 +24,8 @@ export interface AgentTestOverrides {
   /** env の MODEL_EFFORTS の代わり（test では wrangler.jsonc の値を使わず、テストごとに上書きする） */
   modelEfforts?: string;
   maxOutputTokens?: number;
+  /** consult の 1 歩の見張りの idle（ms。既定 CONSULT_IDLE_MS = 120 秒）。テスト用 */
+  consultIdleMs?: number;
   /** cancel が abort / stop の完了を待つ上限（ms） */
   cancelWaitMs?: number;
   /** 停止の意図による確定が Pi の abort を待つ上限（ms） */

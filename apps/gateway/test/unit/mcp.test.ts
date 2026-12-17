@@ -2109,6 +2109,23 @@ describe("D10: models_list / budget_status / consult / task_start の model", ()
     await client.close();
   });
 
+  it("consult の説明: 1 往復は時間で切らず、進みが止まったら止める。止めたときの費用（予約額・estimated_usd・後から直る）と、下げる値を書く（ADR-08）", async () => {
+    const u = await user("alice");
+    const client = await connect(createApiApp(), u.props);
+    const tool = (await list(client)).find((t) => t.name === "consult");
+    const d = tool?.description ?? "";
+    expect(d).not.toContain("1 往復は 120 秒まで");
+    for (const word of [
+      "120 秒出力が止まったら",
+      "estimated_usd",
+      "AI Gateway のログ",
+      "max_output_tokens か effort を下げる",
+    ]) {
+      expect(d, word).toContain(word);
+    }
+    await client.close();
+  });
+
   it("consult_result: 入力 {consult_id, timeout_seconds?}。説明に pending / done / failed / not_found と保持・助言を書く", async () => {
     const u = await user("alice");
     const client = await connect(createApiApp(), u.props);

@@ -52,8 +52,27 @@ export const CONSULT_MAX_STEPS = CONSULT_MAX_TOOL_CALLS + 1;
 export const CONSULT_TOOL_RESULT_TOTAL_MAX_BYTES = 96 * 1024;
 /** consult に渡す web_fetch の本文の上限（文字数。1 件あたり） */
 export const CONSULT_FETCH_MAX_CHARS = 20_000;
-/** 1 歩（AgentDO.consult の 1 回）を待つ上限 */
-export const CONSULT_STEP_TIMEOUT_MS = 120_000;
+/** 1 歩の期限の余裕（ms）。残り時間からこれを引いた時刻を AgentDO に期限として渡し、半分を引いた時刻まで gateway が待つ */
+const STEP_DEADLINE_MARGIN_MS = 10_000;
+/**
+ * 裏の上限の残り時間がこれ未満なら、新しい歩を始めない（ADR-08）。余裕（10 秒）が残り時間に比べて小さくなりすぎず、
+ * 往路の遅れ − AgentDO の止める余裕 + grace < 5 秒（期限と待ちの差）が保たれる
+ */
+export const CONSULT_MIN_STEP_MS = 30_000;
+
+/**
+ * 1 歩（AgentDO.consult の 1 回）の時間（ADR-08）。remainingMs は裏の上限までの残り時間。
+ * deadlineMs は AgentDO に渡す期限（AgentDO はその少し手前で自分から止め、上流も止める）、waitMs は gateway が待つ上限
+ * （Promise.race の backstop。古い agent や、止めても返らないときだけ効く）。
+ * 歩を始める残り時間（CONSULT_MIN_STEP_MS 以上）では、期限 = 残り − 10 秒、待ち = 残り − 5 秒。
+ * それより短い残り時間（テストで下限を外したときだけ）は、余裕を残り時間の 3 分の 1 にする。
+ * 不変条件: 0 < deadlineMs < waitMs < remainingMs（歩の待ちは裏の上限より先に切れ、AgentDO の答えは待ちより先に届く）
+ */
+export function consultStepTimes(remainingMs: number): { deadlineMs: number; waitMs: number } {
+  const left = Math.max(1, remainingMs);
+  const margin = Math.min(STEP_DEADLINE_MARGIN_MS, left / 3);
+  return { deadlineMs: left - margin, waitMs: left - margin / 2 };
+}
 /** AgentDO の出力の既定の上限（CONSULT_DEFAULT_OUTPUT_TOKENS と同じ）。最後の歩の見積りに使う */
 const FINAL_OUTPUT_TOKENS = 8192;
 /**
@@ -241,7 +260,12 @@ export interface ConsultToolsDeps {
   web: WebPort | undefined;
   /** web の単価（USD / 1,000 回） */
   webPrices: { searchUsdPer1k: number; fetchUsdPer1k: number };
-  stepTimeoutMs: number;
+  /** 裏の上限までの残り時間（ms）。各歩の期限と待ちはここから決める（consultStepTimes） */
+  remainingMs(): number;
+  /** 1 歩の時間の上限（ms。テスト用に差し替えられる。既定は無し = 残り時間まで） */
+  stepTimeoutMs?: number;
+  /** 新しい歩を始める残り時間の下限（ms。既定 CONSULT_MIN_STEP_MS。テスト用に差し替えられる） */
+  minStepMs?: number;
   /** 裏の処理全体の上限を過ぎた（以後の歩・道具を呼ばない） */
   stopped(): boolean;
   /** AgentDO が受け入れる途中の会話の件数の上限（既定は CONSULT_MAX_TRANSCRIPT。テスト用に差し替えられる） */
@@ -554,11 +578,20 @@ export async function runConsultTools(
       ...(open ? { tools: defs } : {}),
       ...(stepTranscript ? { transcript: stepTranscript } : {}),
     };
+    // 1 歩の期限（ADR-08）: 進んでいる歩は 120 秒で切らない。AgentDO に残り時間から決めた期限を渡し、
+    // gateway はそれより長く待つ（backstop）。AgentDO は進みが止まったときと期限の少し手前で自分から止める
+    const stepLeft = Math.min(deps.remainingMs(), deps.stepTimeoutMs ?? Infinity);
+    // 残り時間が短すぎる: 新しい歩を始めない（時間切れの既存の終わり方と同じく、実費不明として予約額で閉じる）
+    if (stepLeft < (deps.minStepMs ?? CONSULT_MIN_STEP_MS)) return outcome(undefined);
+    const times = consultStepTimes(stepLeft);
+    req.deadlineMs = times.deadlineMs;
+    // 締め切りの時刻も渡す（AgentDO は往路の遅れを差し引いて止める）
+    req.deadlineAt = Date.now() + times.deadlineMs;
 
     let r: ConsultResult | undefined;
     const sentAt = Date.now();
     try {
-      r = await withTimeout(deps.step(req), deps.stepTimeoutMs);
+      r = await withTimeout(deps.step(req), times.waitMs);
     } catch (e) {
       console.error("consult_step_error", e instanceof Error ? e.name : typeof e);
       r = undefined;

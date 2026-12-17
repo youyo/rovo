@@ -482,7 +482,9 @@ describe("consult: 50 秒以内に終わる（今と同じ応答の形。本文�
       ok: false,
       error: {
         code: "upstream_unavailable",
-        message: "the consult is temporarily unavailable; retry later",
+        message: expect.stringMatching(
+          /^the consult is temporarily unavailable; retry later\. .*AI Gateway.*estimated_usd/,
+        ),
         retry_after_seconds: 30,
       },
     });

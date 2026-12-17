@@ -96,11 +96,25 @@ export function providerQuotaMessage(model: string | undefined): string {
   return `the model provider (${providerOf(model)}) has no credit or quota left; retrying will not help until the provider account is topped up. Choose a model of another provider (models_list)`;
 }
 
+/**
+ * 予約額で精算したことと、実費の直り方（予約額・見積もりで精算した失敗の文面に添える。ADR-08 結論 4）。
+ * 道具つきの裏の上限切れ・期限切れなど、ログで確かめられない経路は予約額のままなので「確かめられれば」とする
+ */
+const ESTIMATED_COST_NOTE =
+  "cost_usd is the reserved amount because the actual cost is not known yet; it is reconciled later from the AI Gateway logs when they allow it, and budget_status shows it under estimated_usd until then";
+
+/** 例外・裏の上限切れ・期限切れ（予約額で精算する）の固定の失敗 */
 const UNAVAILABLE: ConsultFailure = {
   code: "upstream_unavailable",
-  message: "the consult is temporarily unavailable; retry later",
+  message: `the consult is temporarily unavailable; retry later. ${ESTIMATED_COST_NOTE}`,
   retry_after_seconds: UPSTREAM_RETRY_AFTER_SECONDS,
 };
+
+/** AgentDO が consult の歩を自分で止めたときの固定の message（ADR-08） */
+const STOPPED_MESSAGES = {
+  idle: `the model stopped making progress (no streamed output for too long), so the call was stopped; retry later. ${ESTIMATED_COST_NOTE}`,
+  deadline: `the model call did not finish within the consult time limit, so it was stopped. Lower max_output_tokens or effort and retry. ${ESTIMATED_COST_NOTE}`,
+} as const;
 
 /** 例外・時間切れ・期限切れ。実費が分からないので予約額で精算する失敗 */
 export function unavailableFailure(): ConsultFailure {
@@ -172,9 +186,21 @@ export function interpretConsult(
       };
     }
     if (result.code === "model_error") {
+      // AgentDO が自分で止めた歩（ADR-08）。費用は予約額（見積もり）。理由ごとの固定文（プロバイダーの生の文面は入れない）
+      if (result.stopped === "idle" || result.stopped === "deadline") {
+        return {
+          code: "upstream_unavailable",
+          message: STOPPED_MESSAGES[result.stopped],
+          retry_after_seconds: UPSTREAM_RETRY_AFTER_SECONDS,
+        };
+      }
       return {
         code: "upstream_unavailable",
-        message: "the model call failed; retry later",
+        // 実費が分からず予約額（の残り）で精算した失敗（gateway の待ちが切れた歩・usage の無い失敗）には、実費の直り方を添える
+        message:
+          result.costEstimated === true
+            ? `the model call failed; retry later. ${ESTIMATED_COST_NOTE}`
+            : "the model call failed; retry later",
         retry_after_seconds: UPSTREAM_RETRY_AFTER_SECONDS,
       };
     }

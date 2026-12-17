@@ -214,7 +214,10 @@ describe("UserDO: 裏の完了（答えの保存・精算・索引を同じ同�
       status: "failed",
       error: {
         code: "upstream_unavailable",
-        message: "the consult is temporarily unavailable; retry later",
+        // 予約額で精算したので、実費が後から直ることと estimated_usd を添える（ADR-08 結論 4）
+        message: expect.stringMatching(
+          /^the consult is temporarily unavailable; retry later\. .*AI Gateway.*estimated_usd/,
+        ),
         retry_after_seconds: 30,
       },
       cost_usd: 0.5,
@@ -445,7 +448,10 @@ describe("UserDO: 裏の上限と期限", () => {
       status: "failed",
       error: {
         code: "upstream_unavailable",
-        message: "the consult is temporarily unavailable; retry later",
+        // 予約額で精算したので、実費が後から直ることと estimated_usd を添える（ADR-08 結論 4）
+        message: expect.stringMatching(
+          /^the consult is temporarily unavailable; retry later\. .*AI Gateway.*estimated_usd/,
+        ),
         retry_after_seconds: 30,
       },
       cost_usd: 0.5,
@@ -477,11 +483,16 @@ describe("UserDO: 裏の上限と期限", () => {
     const f = await fixture();
     const { id } = await f.begin();
     f.clock.advance(CONSULT_STALE_AFTER_MS + MIN);
-    // consult_result（waitConsult）の時点で閉じる
+    // consult_result（waitConsult）の時点で閉じる。予約額で閉じたので、実費の直り方と estimated_usd を添える
     expect(await f.stub.waitConsult(id, f.uid, 0)).toMatchObject({
       ok: true,
       status: "failed",
-      error: { code: "upstream_unavailable" },
+      error: {
+        code: "upstream_unavailable",
+        message: expect.stringMatching(
+          /^the consult is temporarily unavailable; retry later\. .*AI Gateway.*estimated_usd/,
+        ),
+      },
       cost_usd: 0.5,
     });
     expect(await f.stub.budgetStatus()).toMatchObject({
@@ -564,5 +575,157 @@ describe("UserDO: 同時 pending の上限と budget_status", () => {
     expect(task.ok).toBe(true);
     expect((await f.stub.budgetStatus()).pending_consults).toBe(2);
     expect(await f.stub.dashboardBudget()).toMatchObject({ pending_consults: 2 });
+  });
+});
+
+describe("UserDO: 1 歩の見張り（ADR-08。AgentDO が進みの止まり・期限で自分から止める）", () => {
+  it("AgentDO への依頼に期限（deadlineMs）を渡す。裏の上限より短い", async () => {
+    const f = await fixture();
+    const { id } = await f.begin();
+    for (let i = 0; i < 50 && f.agent.calls.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const deadlineMs = f.agent.calls[0]?.deadlineMs;
+    expect(deadlineMs).toEqual(expect.any(Number));
+    expect(deadlineMs).toBeGreaterThan(0);
+    expect(deadlineMs).toBeLessThan(CONSULT_BACKGROUND_TIMEOUT_MS);
+    // 締め切りの時刻（epoch ms）も渡す（往路の遅れの分、AgentDO が後ろにずれないように）
+    const deadlineAt = f.agent.calls[0]?.deadlineAt;
+    expect(deadlineAt).toEqual(expect.any(Number));
+    expect(Math.abs((deadlineAt as number) - (Date.now() + (deadlineMs as number)))).toBeLessThan(
+      5_000,
+    );
+    f.agent.release(id);
+    expect(await f.stub.waitConsult(id, f.uid, 5000)).toMatchObject({ status: "done" });
+  });
+
+  it("進みが止まって止めた歩: 予約額・見積もりで精算し、upstream_unavailable と固定の文面（実費は後から直る・estimated_usd）", async () => {
+    const f = await fixture();
+    const a = await f.begin();
+    f.agent.release(a.id, {
+      ok: false,
+      code: "model_error",
+      message: "SECRET upstream text",
+      costUsd: 0.5,
+      costEstimated: true,
+      stopped: "idle",
+    });
+    const failed = await f.stub.waitConsult(a.id, f.uid, 5000);
+    expect(failed).toMatchObject({
+      ok: true,
+      status: "failed",
+      error: { code: "upstream_unavailable", retry_after_seconds: 30 },
+      cost_usd: 0.5,
+    });
+    if (!failed.ok || failed.status !== "failed") throw new Error("expected failed");
+    expect(failed.error.message).toContain("stopped making progress");
+    expect(failed.error.message).toContain("AI Gateway");
+    expect(failed.error.message).toContain("estimated_usd");
+    expect(failed.error.message).not.toContain("SECRET");
+    expect(await f.stub.budgetStatus()).toMatchObject({
+      spent_usd: 0.5,
+      estimated_usd: 0.5,
+      reserved_usd: 0,
+    });
+  });
+
+  it("期限で止めた歩: 文面は時間が足りなかったこと（max_output_tokens か effort を下げる案内）", async () => {
+    const f = await fixture();
+    const a = await f.begin();
+    f.agent.release(a.id, {
+      ok: false,
+      code: "model_error",
+      message: "m",
+      costUsd: 0.5,
+      costEstimated: true,
+      stopped: "deadline",
+    });
+    const failed = await f.stub.waitConsult(a.id, f.uid, 5000);
+    if (!failed.ok || failed.status !== "failed") throw new Error("expected failed");
+    expect(failed.error.code).toBe("upstream_unavailable");
+    expect(failed.error.message).toContain("max_output_tokens");
+    expect(failed.error.message).toContain("effort");
+    expect(failed.error.message).toContain("estimated_usd");
+    expect(failed.cost_usd).toBe(0.5);
+  });
+
+  it("止めたのと同時に届いた答え（AgentDO が予約額・estimated で返す）: 答えを返し、cost_usd は予約額", async () => {
+    const f = await fixture();
+    const a = await f.begin();
+    f.agent.release(a.id, okResult({ text: "late answer", costUsd: 0.5, costEstimated: true }));
+    expect(await f.stub.waitConsult(a.id, f.uid, 5000)).toMatchObject({
+      status: "done",
+      value: { text: "late answer", cost_usd: 0.5 },
+    });
+    expect(await f.stub.budgetStatus()).toMatchObject({ spent_usd: 0.5, estimated_usd: 0.5 });
+  });
+
+  it("裏の上限の残りが 30 秒未満なら、道具なしでも歩を始めない（AgentDO を呼ばない）。呼んでいないので費用は 0", async () => {
+    const f = await fixture();
+    await runInDurableObject(f.stub, (i) => {
+      (i as unknown as { consultBackgroundTimeoutMs: number }).consultBackgroundTimeoutMs = 10_000;
+    });
+    const a = await f.begin();
+    const failed = await f.stub.waitConsult(a.id, f.uid, 5000);
+    expect(f.agent.calls).toHaveLength(0);
+    expect(failed).toMatchObject({
+      status: "failed",
+      error: { code: "upstream_unavailable" },
+      cost_usd: 0,
+    });
+  });
+
+  it("知らない stopped の値は、ふつうのモデルの失敗として読む", async () => {
+    const f = await fixture();
+    const a = await f.begin();
+    f.agent.release(a.id, {
+      ok: false,
+      code: "model_error",
+      message: "m",
+      costUsd: 0.0004,
+      stopped: "weird" as never,
+    });
+    expect(await f.stub.waitConsult(a.id, f.uid, 5000)).toMatchObject({
+      status: "failed",
+      error: { code: "upstream_unavailable", message: "the model call failed; retry later" },
+      cost_usd: 0.0004,
+    });
+  });
+
+  it("期限で止めた AgentDO の答えは、gateway の待ち（裏の上限）より先に届いて使われる", async () => {
+    const uid = newUserId();
+    const stub = userStub(uid);
+    await setup(stub);
+    const seen: ConsultRequest[] = [];
+    await tuneUserDo(stub, {
+      backgroundTimeoutMs: 400,
+      // AgentDO の代わり: 渡された期限の少し手前で自分から止めて返す
+      agent: () => ({
+        consult: async (req: ConsultRequest) => {
+          seen.push(req);
+          await new Promise((r) => setTimeout(r, Math.max(0, (req.deadlineMs ?? 10_000) - 20)));
+          return {
+            ok: false as const,
+            code: "model_error" as const,
+            message: "m",
+            costUsd: req.budgetUsd,
+            costEstimated: true as const,
+            stopped: "deadline" as const,
+          };
+        },
+      }),
+    });
+    const id = newId();
+    const reserved = await stub.reserveConsult(id, "anthropic/claude-sonnet-5-5", {
+      id: uid,
+      login: "alice",
+    });
+    if (!reserved.ok) throw new Error("reserve failed");
+    await stub.startConsult(request(id, uid));
+    const failed = await stub.waitConsult(id, uid, 5000);
+    expect(seen[0]?.deadlineMs).toBeLessThan(400);
+    if (!failed.ok || failed.status !== "failed") throw new Error("expected failed");
+    // 裏の上限の時間切れ（the consult is temporarily unavailable）ではなく、AgentDO が止めた理由の文面
+    expect(failed.error.message).toContain("max_output_tokens");
   });
 });

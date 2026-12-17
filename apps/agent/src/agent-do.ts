@@ -71,7 +71,13 @@ import {
 import { emitAudit, readTestAudit } from "./audit-adapter";
 import { type DepsLangResult, depsLangWarnings } from "./deps-lang";
 import { GIT_ISOLATION_ENV, isolatedGit, pushTarget } from "./git-isolation";
-import { runModelStep, type StepMessage, type StepToolCall, type StepToolDef } from "./model-step";
+import {
+  runModelStep,
+  STEP_ABORT_GRACE_MS,
+  type StepMessage,
+  type StepToolCall,
+  type StepToolDef,
+} from "./model-step";
 import { sanitizeOutboundDenied } from "./outbound-denied";
 import { applyConsultCacheControl } from "./pi/consult-cache";
 import { type AgentPiHooks, createAgentExtension } from "./pi/extension";
@@ -371,6 +377,47 @@ const WIP_COMMIT_WAIT_MS = 90_000;
 const CONSULT_DEFAULT_OUTPUT_TOKENS = 8192;
 const CONSULT_MIN_OUTPUT_TOKENS = 64;
 const CONSULT_NAME_RE = /^consult-[0-9A-HJKMNP-TV-Z]{26}$/;
+/**
+ * consult の 1 歩の見張り（ADR-08）: 最初のイベントのあと、イベントの間がこれだけあいたら止める（上流も止める）。
+ * 本番の設定値・env にはしない（変えるならここを直す。テストは AgentTestOverrides.consultIdleMs で差し替える）
+ */
+export const CONSULT_IDLE_MS = 120_000;
+/**
+ * gateway が渡した期限（deadlineMs）より、これだけ手前で自分から止める（上限 5 秒、短い期限では 1 割）。
+ * 止めたあと届きかけの答えを待つ時間（grace）は、この余裕の半分まで。AgentDO の期限 + grace < deadlineMs < gateway の待ち
+ */
+const CONSULT_DEADLINE_MARGIN_MAX_MS = 5_000;
+
+/**
+ * 依頼の deadlineMs（受け取った時点からの残り）と deadlineAt（締め切りの時刻）から、AgentDO が自分で止める時刻
+ * （now からの ms）と grace を決める。両方あれば短い方（往路の遅れを差し引く）。どちらも無い・壊れていれば undefined
+ */
+export function consultStepStopTimes(
+  req: { deadlineMs?: unknown; deadlineAt?: unknown },
+  now: number,
+): { deadlineMs: number; graceMs: number } | undefined {
+  const rel =
+    typeof req.deadlineMs === "number" && Number.isFinite(req.deadlineMs) && req.deadlineMs > 0
+      ? req.deadlineMs
+      : undefined;
+  const abs =
+    typeof req.deadlineAt === "number" && Number.isFinite(req.deadlineAt)
+      ? req.deadlineAt - now
+      : undefined;
+  if (rel === undefined && abs === undefined) return undefined;
+  const given = Math.min(rel ?? Number.POSITIVE_INFINITY, abs ?? Number.POSITIVE_INFINITY);
+  // 締め切りを既に過ぎている（往路が遅れた）: すぐ止める
+  return consultStepWatchTimes(Math.max(1, given));
+}
+
+/** gateway の期限から、AgentDO が自分で止める時刻（呼んだ時点からの ms）と grace を決める */
+export function consultStepWatchTimes(deadlineMs: number): { deadlineMs: number; graceMs: number } {
+  const margin = Math.min(CONSULT_DEADLINE_MARGIN_MAX_MS, deadlineMs / 10);
+  return {
+    deadlineMs: Math.max(0, deadlineMs - margin),
+    graceMs: Math.min(STEP_ABORT_GRACE_MS, margin / 2),
+  };
+}
 /** consult の道具（#135）の定義の上限。道具の名前は小文字・数字・_ だけ */
 const CONSULT_MAX_TOOLS = 8;
 const CONSULT_TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -1648,6 +1695,9 @@ export class AgentDO extends DurableObject<Env> {
     const modelDefault = this.effortOf(req.model);
     const usedEffort: Effort | undefined = usable ? req.effort : modelDefault;
     const reasoning = this.reasoningOf(req.model, usable ? req.effort : undefined);
+    // 1 歩の見張り（ADR-08）: 進みが止まったら止める。gateway が期限を渡したら、その少し手前でも止める（壊れた値は無視する）
+    // 受け取った時刻は実時間（this.now() はテストで止める）
+    const deadline = consultStepStopTimes(req, Date.now());
     const step = await runModelStep({
       provider: access.provider,
       model,
@@ -1662,10 +1712,39 @@ export class AgentDO extends DurableObject<Env> {
       // 道具を閉じた最後の歩は次が無いので置かない
       onPayload: (payload: unknown, m: Model<Api>) =>
         applyConsultCacheControl(m, payload, { lastMessage: tools !== undefined }),
+      watch: {
+        idleMs: this.overrides().consultIdleMs ?? CONSULT_IDLE_MS,
+        ...(deadline ? { deadlineMs: deadline.deadlineMs, graceMs: deadline.graceMs } : {}),
+      },
       now: this.now(),
     });
     if (step.kind === "timeout") throw new Error("consult model step failed");
+    if (step.timing) {
+      // 歩ごとの進みの記録（数値と consultId だけ。本文・利用者のデータは載せない）。idle の値を実測で見直すため
+      console.log({
+        event: "consult_step_timing",
+        consultId: req.consultId,
+        ...(step.timing.firstEventMs !== undefined
+          ? { firstEventMs: step.timing.firstEventMs }
+          : {}),
+        maxGapMs: step.timing.maxGapMs,
+        ...(step.stopped ? { stopped: step.stopped } : {}),
+      });
+    }
     const { usage, costUsd } = step;
+    if (step.kind === "error" && step.stopped) {
+      // 自分で止めた歩（進みが止まった・期限）。usage は部分的（入力だけ先に入るプロバイダーがある）なので実費として確定せず、
+      // usage の有無にかかわらず予約額・見積もりで精算させる。実費は AI Gateway のログで後から直る
+      console.error("consult_model_stopped", step.stopped);
+      return {
+        ok: false,
+        code: "model_error",
+        message: "the model call was stopped",
+        costUsd: req.budgetUsd,
+        costEstimated: true,
+        stopped: step.stopped,
+      };
+    }
     if (step.kind === "error") {
       console.error("consult_model_error", step.stopReason);
       // プロバイダーの残高切れ（入金されるまで直らない）。再試行を促さない別のコードで返す。message は固定文と provider 名だけ
@@ -1722,6 +1801,21 @@ export class AgentDO extends DurableObject<Env> {
         : {}),
       ...(withTools && step.truncated ? { truncated: true as const } : {}),
     };
+    // 自分で止めたのと同時に完成した答えが届いた: 答えは使うが、自分で止めた歩なので usage の有無にかかわらず
+    // 予約額・見積もりで精算させる（ADR-08 結論 3。実費は AI Gateway のログで後から直る）
+    if (step.stopped) {
+      console.error("consult_model_stopped_with_answer", step.stopped);
+      return {
+        ok: true,
+        text,
+        model: req.model,
+        usage,
+        costUsd: req.budgetUsd,
+        costEstimated: true,
+        ...(usedEffort !== undefined ? { effort: usedEffort } : {}),
+        ...extra,
+      };
+    }
     // 成功なのに usage が返らない（トークンが 0）と、実費が 0 になり予約が全額戻ってしまう。少なく数えないよう、
     // 呼ぶ前に計算した最悪の場合の見積り（入力の見積り + 渡した maxTokens を最悪の単価で）で精算する（予約額は超えない）
     if (!step.reported) {

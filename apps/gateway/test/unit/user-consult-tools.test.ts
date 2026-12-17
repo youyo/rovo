@@ -164,12 +164,17 @@ async function fixture(
       monthlyLimitUsd: () => number;
       consultWeb: () => WebPort | undefined;
       consultStepTimeoutMs: number;
+      consultMinStepMs: number;
       webDailyLimit: (kind: "search" | "fetch" | "browse") => number;
     };
     u.now = () => clock.t;
     u.monthlyLimitUsd = () => 100;
     u.consultWeb = () => web.port;
-    if (opts.stepTimeoutMs !== undefined) u.consultStepTimeoutMs = opts.stepTimeoutMs;
+    if (opts.stepTimeoutMs !== undefined) {
+      u.consultStepTimeoutMs = opts.stepTimeoutMs;
+      // 短い歩の上限でも歩を始める（歩を始める残り時間の下限 30 秒を外す）
+      u.consultMinStepMs = 0;
+    }
     const limits = opts.dailyLimit;
     if (limits) {
       u.webDailyLimit = (kind) =>
@@ -458,6 +463,80 @@ describe("UserDO: 道具つきの consult の往復（#135）", () => {
     expect(done).toMatchObject({ status: "failed", error: { code: "upstream_unavailable" } });
     if (!(done.ok && done.status === "failed")) throw new Error("not failed");
     expect(done.cost_usd).toBeCloseTo(2.5, 9);
+    expect((await f.stub.budgetStatus()).estimated_usd).toBeCloseTo(2.5, 9);
+    // gateway の待ちが切れた歩は予約の残りで精算したので、実費の直り方と estimated_usd を添える（ADR-08 結論 4）
+    expect(done.error.message).toMatch(
+      /^the model call failed; retry later\. .*AI Gateway.*estimated_usd/,
+    );
+  });
+
+  it("途中の歩で、AgentDO が止めたのと同時に届いた答えを返したら（費用は予約の残り・estimated）、答えを使い、合計は予約額", async () => {
+    const f = await fixture([
+      toolStep([{ name: "web_search", args: { query: "q" } }]),
+      (req) => okResult({ text: "late answer", costUsd: req.budgetUsd, costEstimated: true }),
+    ]);
+    const value = doneValue((await f.run()).done);
+    expect(value.text).toContain("late answer");
+    expect(value.cost_usd).toBeCloseTo(2.5, 9);
+    expect((await f.stub.budgetStatus()).estimated_usd).toBeCloseTo(2.5, 9);
+  });
+
+  it("裏の上限（道具つき）の残りが尽きて歩の待ちが切れたら、予約額で精算し、実費の直り方と estimated_usd を添える", async () => {
+    const f = await fixture(["hang"]);
+    await runInDurableObject(f.stub, (i) => {
+      (
+        i as unknown as { consultToolsBackgroundTimeoutMs: number }
+      ).consultToolsBackgroundTimeoutMs = 60;
+      (i as unknown as { consultStepTimeoutMs: number }).consultStepTimeoutMs = 60_000;
+      (i as unknown as { consultMinStepMs: number }).consultMinStepMs = 0;
+    });
+    const { done } = await f.run();
+    expect(done).toMatchObject({ status: "failed", error: { code: "upstream_unavailable" } });
+    if (!(done.ok && done.status === "failed")) throw new Error("not failed");
+    expect(done.cost_usd).toBeCloseTo(2.5, 9);
+    expect(done.error.message).toMatch(/AI Gateway.*estimated_usd/);
+  });
+
+  it("各歩の依頼に、裏の上限の残り時間から決めた期限（deadlineMs）を渡す（ADR-08）", async () => {
+    const f = await fixture([
+      toolStep([{ name: "web_search", args: { query: "q" } }]),
+      okResult({ text: "final" }),
+    ]);
+    expect((await f.run()).done).toMatchObject({ status: "done" });
+    const first = f.agent.calls[0]?.deadlineMs;
+    const second = f.agent.calls[1]?.deadlineMs;
+    expect(first).toEqual(expect.any(Number));
+    expect(second).toEqual(expect.any(Number));
+    expect(first).toBeLessThan(CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS);
+    expect(first).toBeGreaterThan(CONSULT_TOOLS_BACKGROUND_TIMEOUT_MS - 20_000);
+    expect(second).toBeLessThanOrEqual(first as number);
+    // 締め切りの時刻（epoch ms）も渡す。送った時刻 + 期限
+    for (const c of f.agent.calls) {
+      expect(c.deadlineAt).toEqual(expect.any(Number));
+      expect(
+        Math.abs((c.deadlineAt as number) - (Date.now() + (c.deadlineMs as number))),
+      ).toBeLessThan(5_000);
+    }
+  });
+
+  it("途中の歩を AgentDO が自分で止めたら（部分の usage があっても）、合計は予約額・estimated。文面は理由ごとの固定文（ADR-08）", async () => {
+    const f = await fixture([
+      toolStep([{ name: "web_search", args: { query: "q" } }]),
+      (req) => ({
+        ok: false,
+        code: "model_error",
+        message: "m",
+        costUsd: req.budgetUsd,
+        costEstimated: true,
+        stopped: "idle",
+      }),
+    ]);
+    const { done } = await f.run();
+    expect(done).toMatchObject({ status: "failed", error: { code: "upstream_unavailable" } });
+    if (!(done.ok && done.status === "failed")) throw new Error("not failed");
+    expect(done.cost_usd).toBeCloseTo(2.5, 9);
+    expect(done.error.message).toContain("stopped making progress");
+    expect(done.error.message).toContain("estimated_usd");
     expect((await f.stub.budgetStatus()).estimated_usd).toBeCloseTo(2.5, 9);
   });
 

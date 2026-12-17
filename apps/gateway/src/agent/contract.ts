@@ -473,6 +473,17 @@ export interface ConsultRequest {
   tools?: ConsultToolDef[];
   /** 道具の往復の途中の会話（messages の後ろに続く）。道具のブロックを含むなら tools も渡す */
   transcript?: ConsultTranscriptMessage[];
+  /**
+   * この歩の期限（ms。AgentDO が受け取った時点からの残り時間）。AgentDO はその少し手前で自分から止め、上流も止める（ADR-08）。
+   * gateway はこれより長く待つ（AgentDO の期限 < gateway の待ち）。古い gateway は渡さない（進みの見張りだけ）、古い agent は無視する
+   */
+  deadlineMs?: number;
+  /**
+   * 同じ期限の締め切りの時刻（epoch ms。gateway が送った時刻 + deadlineMs）。往路の遅れの分だけ AgentDO が止める時刻が
+   * 後ろにずれないよう、AgentDO は deadlineMs と「deadlineAt − 受け取った時刻」の短い方を期限にする（Worker 間の時計のずれは
+   * 余裕で吸収する）。任意の項目（古い gateway は渡さず、古い agent は無視する）
+   */
+  deadlineAt?: number;
 }
 
 export interface ConsultUsage {
@@ -520,7 +531,21 @@ export type ConsultResult =
    * 失敗。costUsd はそれまでにかかった実費（モデルを呼ぶ前の失敗は 0）。
    * 実費が分からず予約額を返したときは costEstimated を立てる
    */
-  | { ok: false; code: ConsultErrorCode; message: string; costUsd: number; costEstimated?: true };
+  | {
+      ok: false;
+      code: ConsultErrorCode;
+      message: string;
+      costUsd: number;
+      costEstimated?: true;
+      /**
+       * AgentDO が自分で止めた歩（code は model_error。ADR-08）。idle = 最初のイベントのあと進みが止まった、
+       * deadline = deadlineMs の手前で時間が足りなくなった。costUsd は予約額（costEstimated）
+       */
+      stopped?: ConsultStopReason;
+    };
+
+/** AgentDO が consult の歩を自分で止めた理由 */
+export type ConsultStopReason = "idle" | "deadline";
 
 /** AgentDO の公開 RPC。 */
 export interface AgentRpc {

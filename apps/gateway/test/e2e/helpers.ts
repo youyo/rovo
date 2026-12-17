@@ -195,6 +195,8 @@ export type ConsultScriptStep = {
   toolCalls?: { name: string; arguments: Record<string, unknown> }[];
   /** 道具つきの consult: 途中の会話の道具の結果を text の後ろに付けて返す */
   echoTranscript?: boolean;
+  /** 依頼の deadlineMs の 9 割で「期限で止めた」失敗を返す（AgentDO の 1 歩の見張りの再現。ADR-08） */
+  stopAtDeadline?: boolean;
 };
 
 export async function setConsultScript(

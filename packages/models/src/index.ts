@@ -52,7 +52,7 @@ export const MODEL_CATALOG: Readonly<Record<string, CatalogRef>> = {
   "openai/gpt-6-astra": gw("gpt-6-astra"),
   "openai/gpt-6.2-astra": gw("gpt-6.2-astra"),
   "openai/gpt-6.1-terra": gw("gpt-6.1-terra"),
-  // 決裁 07: pi-ai 1.9.1 の gateway カタログには無く、pnpm の patchedDependencies（patches/。説明は patches/README.md）で
+  // 決裁 07: pi-ai 1.10.0 の gateway カタログには無く、pnpm の patchedDependencies（patches/。説明は patches/README.md）で
   // 1 項目を足している（単価は pi-ai 1.10.0 の openai.json の値）。カタログの例外はこの 1 モデルに限る（前例にしない）
   "openai/gpt-6.3-astra": gw("gpt-6.3-astra"),
   // Workers AI（D10b）。Workers の無料プランでも使えるものだけ（kimi-k2.7-code・glm-5.x・deepseek-v4 は有料プラン専用なので入れない）。

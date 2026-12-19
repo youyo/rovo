@@ -2,15 +2,15 @@
 
 動いている rovo を更新する運用者向けの注意。デプロイの全体の手順は [deploy.md](deploy.md)、英語版は [UPGRADING.md](UPGRADING.md)。
 
-## agents 0.36 と pi-durable 1.9（依存の更新）
+## agents 0.37 と pi-durable 1.10（依存の更新）
 
-この更新で、agent の Worker の `agents` は 0.35.0 から 0.36.0 に、`@earendil-works/pi-ai` / `pi-durable`（と chord・pi-schema）は 1.8.0 から 1.9.1 になる。gateway と web の Worker の `agents` も 0.36.0 になる。
+この更新で、agent の Worker の `agents` は 0.36.0 から 0.37.1 に、`@earendil-works/pi-ai` / `pi-durable`（と chord・pi-schema）は 1.9.1 から 1.10.0 になる。gateway と web の Worker の `agents` も 0.37.1 になる。`openai/gpt-6.3-astra` を gateway カタログに足すパッチ（決裁 07）は、pi-ai 1.10.0 の gateway カタログにもまだ載っていないので、1.10.0 用に作り直した（`patches/README.md`）。
 
-この更新に SQLite の表の移行は無い。pi-durable の SQLite のマイグレーションは 1.8 と同じ版 3 のまま。1.8.0 より前の版から上げる場合は、末尾の「1.8.0 より前から上げる場合」も読む。
+この更新に SQLite の表の移行は無い。pi-durable の SQLite のマイグレーションは 1.8・1.9 と同じ版 3 のまま。1.9.1 より前の版から上げる場合は、Pi 1.9 で `pi.live` の版が v4 に上がることも加わる（下の「agent の更新は戻せない」）。1.8.0 より前の版から上げる場合は、末尾の「1.8.0 より前から上げる場合」も読む。
 
 ### agent の更新は戻せない
 
-Pi 1.9 は、会話ごとの live status（`pi.live` 文書）を新しい版（v4）で保存し、Pi 1.8 はそれを読めない。`agents` の Pi の Harness の説明（`docs/harnesses/pi.md`）にある挙動と同じ。新しい agent が実行中のタスクを 1 つでも進めた後は、古い agent はそのタスクが残したものを読めない。新しい版が実行中のタスクを進めた後は、**agent の Worker を戻さない**（`wrangler rollback` もダッシュボードの Rollback も使わない）。その時点から、問題は前に進んで直す（直してもう一度デプロイする）しかない。
+Pi 1.10 は、ツールの呼び出し（`pi.tool` 文書）を新しい版（v5）で動かす。Pi 1.10 で動き始めたツールの呼び出しが残ったまま Pi 1.9 に戻すと、その呼び出しは止まったままになる。1.9.1 より前から上げる場合は、Pi 1.9 が会話ごとの live status（`pi.live` 文書）を新しい版（v4）で保存し、Pi 1.8 はそれを読めないことも加わる。どちらも `agents` の Pi の Harness の説明（`docs/harnesses/pi.md`）にある挙動と同じ。新しい agent が実行中のタスクを 1 つでも進めた後は、古い agent はそのタスクが残したものを扱えない。新しい版が実行中のタスクを進めた後は、**agent の Worker を戻さない**（`wrangler rollback` もダッシュボードの Rollback も使わない）。その時点から、問題は前に進んで直す（直してもう一度デプロイする）しかない。
 
 gateway と web の Worker は `agents` の状態を持たない（gateway が使うのは状態の無い MCP のハンドラーだけ）ので、ほかの更新と同じように戻せる。gateway と agent の間の RPC は、この更新では変わらない。
 

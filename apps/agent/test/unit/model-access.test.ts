@@ -153,7 +153,7 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
     }, 30_000);
   }
 
-  // 決裁 07: gpt-6.3-astra は pi-ai 1.9.1 の gateway カタログに無く、patches/ のパッチ（pnpm の patchedDependencies）で
+  // 決裁 07: gpt-6.3-astra は pi-ai 1.10.0 の gateway カタログに無く、patches/ のパッチ（pnpm の patchedDependencies）で
   // 1 項目を足している（出典は pi-ai 1.10.0 の openai.json。patches/README.md）。agents の createAI はこのカタログで /run の
   // カタログの id を決めるので、パッチが当たっていないと registry に無い素のモデルになり、provider-native に落ちる（または解決できない）。
   // 上流の gateway カタログに載った版に上げたら、パッチを消す（この試験はそのまま通るはず）

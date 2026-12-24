@@ -1,11 +1,17 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResultDto } from "../../src/agent/contract";
 import { MANAGED_BEGIN, MANAGED_END } from "../../src/github/pr-body";
 import { createTaskService } from "../../src/tasks/service";
 import { getFakeApp, type UnitGitHubEnv } from "../support/unit-github";
-import { fakeAgent, newTaskId, sampleInput, taskStub } from "./helpers";
+import { fakeAgent, newTaskId, taskStub as rawTaskStub, sampleInput } from "./helpers";
+import { clearTaskAlarms, recordTaskStub } from "./pr-helpers";
+
+// このファイルが taskStub から作るタスクはすべて記録し、afterEach で alarm を消す（clearTaskAlarms。理由は pr-helpers.ts）。
+const taskStub = (id: string) => recordTaskStub(rawTaskStub(id));
+
+afterEach(clearTaskAlarms);
 
 const OWNER = 701;
 const REPO = "acme/widgets";

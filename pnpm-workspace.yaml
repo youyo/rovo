@@ -8,4 +8,4 @@ allowBuilds:
   "@google/genai": false
   protobufjs: false
 patchedDependencies:
-  '@earendil-works/pi-ai@1.9.1': patches/@earendil-works__pi-ai@1.9.1.patch
+  '@earendil-works/pi-ai@1.10.0': patches/@earendil-works__pi-ai@1.10.0.patch

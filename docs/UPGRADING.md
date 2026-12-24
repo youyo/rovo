@@ -2,15 +2,15 @@
 
 Notes for operators who update a running rovo deployment. The general deploy guide is [deploy.md](deploy.md) (Japanese); a Japanese version of this page is [UPGRADING.ja.md](UPGRADING.ja.md).
 
-## agents 0.36 and pi-durable 1.9 (dependency update)
+## agents 0.37 and pi-durable 1.10 (dependency update)
 
-This release moves the agent Worker from `agents` 0.35.0 to 0.36.0 and from `@earendil-works/pi-ai` / `pi-durable` (and the chord and pi-schema packages) 1.8.0 to 1.9.1. The gateway and web Workers move to `agents` 0.36.0 too.
+This release moves the agent Worker from `agents` 0.36.0 to 0.37.1 and from `@earendil-works/pi-ai` / `pi-durable` (and the chord and pi-schema packages) 1.9.1 to 1.10.0. The gateway and web Workers move to `agents` 0.37.1 too. The patch that adds `openai/gpt-6.3-astra` to the gateway catalog (decision 07) is rebuilt for 1.10.0, because pi-ai 1.10.0's gateway catalog still does not list that model (`patches/README.md`).
 
-There is no SQLite table migration in this release: pi-durable's SQLite migration stays at schema version 3, the same as in 1.8. If you are updating from a version older than 1.8.0, read "Upgrading from before 1.8.0" at the end of this page as well.
+There is no SQLite table migration in this release: pi-durable's SQLite migration stays at schema version 3, the same as in 1.8 and 1.9. If you are updating from a version older than 1.9.1, Pi 1.9 also moves `pi.live` to v4 (see "The agent update cannot be undone" below). If you are updating from a version older than 1.8.0, read "Upgrading from before 1.8.0" at the end of this page as well.
 
 ### The agent update cannot be undone
 
-Pi 1.9 stores each conversation's live status (the `pi.live` document) in a newer format (v4), and Pi 1.8 cannot read it. This is the same behavior that the `agents` Pi harness documentation (`docs/harnesses/pi.md`) describes. Once the new agent has advanced even one running task, the old agent cannot read what that task left behind. **Do not roll the agent Worker back** (`wrangler rollback` or the dashboard's Rollback) after the new version has advanced a running task. From that moment, the only way out of a problem is forward: fix it and deploy again.
+Pi 1.10 runs tool calls (the `pi.tool` document) at a newer version (v5). A tool call that started on Pi 1.10 and is still running when you roll back to Pi 1.9 stays blocked. If you are updating from before 1.9.1, Pi 1.9 also stores each conversation's live status (the `pi.live` document) in a newer format (v4), and Pi 1.8 cannot read it. Both are the behavior that the `agents` Pi harness documentation (`docs/harnesses/pi.md`) describes. Once the new agent has advanced even one running task, the old agent cannot handle what that task left behind. **Do not roll the agent Worker back** (`wrangler rollback` or the dashboard's Rollback) after the new version has advanced a running task. From that moment, the only way out of a problem is forward: fix it and deploy again.
 
 The gateway and web Workers do not keep `agents` state (the gateway uses only the stateless MCP handler), so they can be rolled back like any other release. The RPC between the gateway and the agent did not change in this release.
 

@@ -315,8 +315,8 @@ describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。
 });
 
 /**
- * gpt-6.3-astra（決裁 07）: pi-ai 1.9.1 の gateway カタログ（providers/data/cloudflare-ai-gateway.json）には無いので、
- * pnpm の patchedDependencies（patches/@earendil-works__pi-ai@1.9.1.patch。説明は patches/README.md）で 1 項目を足している。
+ * gpt-6.3-astra（決裁 07）: pi-ai 1.10.0 の gateway カタログ（providers/data/cloudflare-ai-gateway.json）には無いので、
+ * pnpm の patchedDependencies（patches/@earendil-works__pi-ai@1.10.0.patch。説明は patches/README.md）で 1 項目を足している。
  * - 形（api・provider・baseUrl・compat・input・inputLimits・type）は同じファイルの gpt-6.2-astra を写した
  * - 単価・tier・maxTokens・thinkingLevelMap は pi-ai 1.10.0 の providers/data/openai.json の gpt-6.3-astra を写した。contextWindow は 272000
  * パッチが当たっていない pi-ai（版を上げてパッチが外れた・install でパッチが飛んだ）では、この試験と「許可リストの全 id がカタログに

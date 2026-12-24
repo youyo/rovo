@@ -22,6 +22,7 @@ import {
   report,
   waitForTerminal,
 } from "./support/agent-fixture";
+import { holdPhysicalAlarms, releasePhysicalAlarms } from "./support/hold-alarm";
 
 /*
  * 依存の更新（agents 0.35.0 → 0.36.0、pi-durable 1.8.0 → 1.9.1）の前に作った DO の状態を、今のコードで開く（ADR-06 の G4）。
@@ -58,6 +59,7 @@ let restoreSqlExec: (() => void) | undefined;
 afterEach(async () => {
   restoreSqlExec?.();
   restoreSqlExec = undefined;
+  releasePhysicalAlarms();
   await clearAgentFixtures();
   clearAgentTestOverrides();
   vi.restoreAllMocks();
@@ -259,6 +261,8 @@ async function plantJobs(stub: Stub): Promise<void> {
       { session: "2" },
       { running: 1, startedAt: now - 120_000 },
     );
+    // 起動すると過ぎたジョブのために「今 + 1ms」へ張り直されるので、張り直しも遠い先に留める
+    holdPhysicalAlarms(state.storage);
     await state.storage.setAlarm(now + 3_600_000);
   });
 }
@@ -318,7 +322,11 @@ const ENTRIES: Entry[] = [
     name: "alarm",
     run: async (fx) => {
       // 期限・見張りは終端の起動で消え（先に別の入口で起動していれば、もう無い）、Pi の wake は alarm で Pi を開かずに消える
-      await runDurableObjectAlarm(fx.stub);
+      // 走らせる直前まで Pi の wake は残っていて（裏の本物の alarm が先に消していない）、ここで走らせた alarm が消す
+      expect(await jobRows(fx.stub)).toEqual(
+        expect.arrayContaining(["pi-harness:pi-wake:1", "pi-harness:pi-wake:2"]),
+      );
+      expect(await runDurableObjectAlarm(fx.stub)).toBe(true);
       expect(await jobRows(fx.stub)).toEqual([]);
     },
   },

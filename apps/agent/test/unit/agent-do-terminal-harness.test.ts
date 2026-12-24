@@ -19,6 +19,7 @@ import {
   waitForPhase,
   waitForTerminal,
 } from "./support/agent-fixture";
+import { holdPhysicalAlarms, releasePhysicalAlarms } from "./support/hold-alarm";
 
 /*
  * PR-0.5（ADR-02 の補足 2）の不変条件:
@@ -36,6 +37,7 @@ let restoreSqlExec: (() => void) | undefined;
 afterEach(async () => {
   restoreSqlExec?.();
   restoreSqlExec = undefined;
+  releasePhysicalAlarms();
   await clearAgentFixtures();
   clearAgentTestOverrides();
   vi.restoreAllMocks();
@@ -182,6 +184,8 @@ async function plantLegacyJobs(stub: Stub): Promise<void> {
         startedAt: now - 120_000,
       },
     );
+    // 起動すると過ぎたジョブのために「今 + 1ms」へ張り直されるので、張り直しも遠い先に留める
+    holdPhysicalAlarms(state.storage);
     await state.storage.setAlarm(now + 3_600_000);
   });
 }

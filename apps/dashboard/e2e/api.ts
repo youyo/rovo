@@ -21,8 +21,22 @@ async function post(baseUrl: string, path: string, body: Record<string, unknown>
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  return jsonOf(path, res);
+}
+
+async function jsonOf(path: string, res: Response) {
   if (!res.ok) throw new Error(`${path} が ${res.status}: ${await res.text()}`);
   return (await res.json()) as Record<string, unknown>;
+}
+
+/**
+ * 索引（DirectoryDO）の 1 タスクの行。無ければ null。
+ * 読むだけなので GET で送る（wrangler dev の中継は、内部の接続が切れたとき GET/HEAD だけをやり直す）。
+ */
+async function indexRow(baseUrl: string, taskId: string) {
+  const path = `/__test/directory/task?task_id=${encodeURIComponent(taskId)}`;
+  const body = await jsonOf(path, await fetch(`${baseUrl}${path}`));
+  return body.row as { status?: string } | null;
 }
 
 /** 偽のワーカーにイベントを 1 つ積ませる（構造化イベントの台本）。 */
@@ -108,8 +122,7 @@ export async function startTask(
 export async function waitForIndex(baseUrl: string, taskId: string): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const body = await post(baseUrl, "/__test/directory/task", { task_id: taskId });
-    if (body.row) return;
+    if (await indexRow(baseUrl, taskId)) return;
     await new Promise((r) => setTimeout(r, 300));
   }
   throw new Error(`索引に行が現れませんでした: ${taskId}`);
@@ -123,8 +136,7 @@ export async function waitForStatus(
 ): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const body = await post(baseUrl, "/__test/directory/task", { task_id: taskId });
-    if ((body.row as { status?: string } | null)?.status === status) return;
+    if ((await indexRow(baseUrl, taskId))?.status === status) return;
     await new Promise((r) => setTimeout(r, 300));
   }
   throw new Error(`索引の状態が ${status} になりませんでした: ${taskId}`);

@@ -351,3 +351,68 @@ describe("E2E 用テストルート /__test/branch-cleanup/sweep（作業ブラ�
     });
   });
 });
+
+describe("E2E 用テストルート GET /__test/directory/task（索引の 1 タスクの行）", () => {
+  const PATH = "/__test/directory/task";
+
+  /** 索引の DO を差し替えた env。呼ばれた引数を残す。 */
+  function withDirectory(environment: string | undefined, row: unknown) {
+    const calls: string[] = [];
+    const testEnv = {
+      ...env,
+      ENVIRONMENT: environment,
+      DIRECTORY_DO: {
+        getByName: () => ({
+          testGetTask: async (id: string) => {
+            calls.push(id);
+            return row;
+          },
+        }),
+      },
+    } as never;
+    return { testEnv, calls };
+  }
+
+  it("test ではクエリの task_id の行を返す", async () => {
+    const { testEnv, calls } = withDirectory("test", { task_id: "T1", status: "RUNNING" });
+    const res = await createDefaultApp().request(`${PATH}?task_id=T1`, {}, testEnv);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ row: { task_id: "T1", status: "RUNNING" } });
+    expect(calls).toEqual(["T1"]);
+  });
+
+  it("test で行が無ければ row: null", async () => {
+    const { testEnv } = withDirectory("test", null);
+    const res = await createDefaultApp().request(`${PATH}?task_id=none`, {}, testEnv);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ row: null });
+  });
+
+  it("test でも task_id が無い・不正なら 400 で、索引を読まない", async () => {
+    const app = createDefaultApp();
+    const { testEnv, calls } = withDirectory("test", null);
+    for (const query of [
+      "",
+      "?task_id=",
+      "?task_id=bad%20id!",
+      "?task_id=..%2Fx",
+      `?task_id=${"a".repeat(65)}`,
+    ]) {
+      const res = await app.request(`${PATH}${query}`, {}, testEnv);
+      expect(res.status, query).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("ENVIRONMENT が test 以外（production・空・未設定）なら 404 で、索引を読まない", async () => {
+    const app = createDefaultApp();
+    for (const environment of ["production", "", undefined]) {
+      const { testEnv, calls } = withDirectory(environment, null);
+      const res = await app.request(`${PATH}?task_id=T1`, {}, testEnv);
+      expect(res.status).toBe(404);
+      expect(calls).toEqual([]);
+    }
+    const res = await SELF.fetch(`${env.PUBLIC_BASE_URL}${PATH}?task_id=T1`);
+    expect(res.status).toBe(404);
+  });
+});

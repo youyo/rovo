@@ -10,7 +10,9 @@
     "test:e2e:dashboard": 123
   },
   "docker": {
-    "test:e2e:docker": 108,
+    "test:e2e:docker": 108
+  },
+  "full": {
     "test:e2e:full": 30
   }
 }

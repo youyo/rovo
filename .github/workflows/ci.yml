@@ -143,17 +143,31 @@ jobs:
 
   # Docker（実コンテナ）を使う E2E。必須チェックにするかを決めるための計測で、テストが失敗しても job は緑にする
   # （Renovate の自動マージは必須でないチェックも緑を待つので、赤くすると自動マージが止まる）。
+  # test:e2e:docker と test:e2e:full は別の runner で流す。同じ runner だと、片方が時間切れで切られたときに残った
+  # プロセスが E2E のロックを持ち続け、もう片方が始められない。job の名前は e2e-docker (docker) と e2e-docker (full)。
   # 結果は成功した回も含めて e2e-docker-result という注釈に残し、失敗した回は出力と wrangler のログを artifact に残す。
-  # step の結果は API では continue-on-error で success になるので、注釈を数える。直近 20 回:
-  #   gh run list -R youyo/rovo -w ci -L 60 --json databaseId -q '.[].databaseId' | while read -r run; do
-  #     job=$(gh api "repos/youyo/rovo/actions/runs/$run/jobs" -q '.jobs[] | select(.name == "e2e-docker") | .id')
-  #     [ -n "$job" ] && gh api "repos/youyo/rovo/check-runs/$job/annotations" -q '.[] | select(.title == "e2e-docker-result") | .message'
-  #   done | head -n 20
+  # step の結果は API では continue-on-error で success になるので、注釈を数える。それぞれの直近 20 回:
+  #   for suite in docker full; do
+  #     gh run list -R youyo/rovo -w ci -L 60 --json databaseId -q '.[].databaseId' | while read -r run; do
+  #       job=$(gh api "repos/youyo/rovo/actions/runs/$run/jobs" -q ".jobs[] | select(.name == \"e2e-docker ($suite)\") | .id")
+  #       [ -n "$job" ] && gh api "repos/youyo/rovo/check-runs/$job/annotations" -q '.[] | select(.title == "e2e-docker-result") | .message'
+  #     done | head -n 20
+  #   done
   e2e-docker:
     if: github.repository == 'youyo/rovo'
+    strategy:
+      # 片方が落ちても、もう片方の計測は続ける
+      fail-fast: false
+      matrix:
+        include:
+          # テストが待ち続けずに終われば 10 分ほど
+          - { suite: docker, minutes: 20 }
+          # GitHub の環境で最後まで走った記録がまだ無いので、長めにとる
+          - { suite: full, minutes: 25 }
+    name: e2e-docker (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    # job の時間切れは赤になるので、step の時間切れの合計（10 + 25 + 25 + 1 分）より長くして、step の側で先に切る
-    timeout-minutes: 75
+    # job の時間切れは赤になるので、step の時間切れの合計（10 + 25 + 1 分）より長くして、step の側で先に切る
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,60 +189,51 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: mise run install
-      - id: docker_e2e
+      - id: e2e
         if: steps.install.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: ${{ matrix.minutes }}
         # shell を指定すると pipefail が付き、tee を通してもテストの失敗が step の失敗になる
         shell: bash
         env:
+          SUITE: ${{ matrix.suite }}
           ROVO_E2E_LOG_DIR: ${{ runner.temp }}/e2e-docker/wrangler
         run: |
           mkdir -p "$RUNNER_TEMP/e2e-docker"
-          mise run test:e2e:docker 2>&1 | tee "$RUNNER_TEMP/e2e-docker/test-e2e-docker.log"
-      # 前の E2E が失敗しても流す（continue-on-error なので、後ろの step は続く）
-      - id: full_e2e
-        if: steps.install.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 25
-        shell: bash
-        env:
-          ROVO_E2E_LOG_DIR: ${{ runner.temp }}/e2e-docker/wrangler
-        run: |
-          mkdir -p "$RUNNER_TEMP/e2e-docker"
-          mise run test:e2e:full 2>&1 | tee "$RUNNER_TEMP/e2e-docker/test-e2e-full.log"
+          mise run "test:e2e:$SUITE" 2>&1 | tee "$RUNNER_TEMP/e2e-docker/test-e2e-$SUITE.log"
       # テストが 1 件も走らなくても E2E の step は成功しうるので、合格した件数も見る
       - id: counts
         if: steps.install.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
-        run: mise run test:counts:docker
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: mise run "test:counts:$SUITE"
       - name: 結果を残す
         if: ${{ !cancelled() }}
         env:
+          SUITE: ${{ matrix.suite }}
           INSTALL: ${{ steps.install.outcome }}
-          DOCKER_E2E: ${{ steps.docker_e2e.outcome }}
-          FULL_E2E: ${{ steps.full_e2e.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
           COUNTS: ${{ steps.counts.outcome }}
         run: |
-          result="install=$INSTALL test:e2e:docker=$DOCKER_E2E test:e2e:full=$FULL_E2E test:counts:docker=$COUNTS"
+          result="install=$INSTALL test:e2e:$SUITE=$E2E test:counts:$SUITE=$COUNTS"
           echo "::notice title=e2e-docker-result::$result"
           {
-            echo "### Docker の E2E（計測。失敗しても job は緑）"
+            echo "### Docker の E2E: ${SUITE}（計測。失敗しても job は緑）"
             echo "- install: $INSTALL"
-            echo "- test:e2e:docker: $DOCKER_E2E"
-            echo "- test:e2e:full: $FULL_E2E"
-            echo "- test:counts:docker: $COUNTS"
+            echo "- test:e2e:$SUITE: $E2E"
+            echo "- test:counts:$SUITE: $COUNTS"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$DOCKER_E2E" != success ] || [ "$FULL_E2E" != success ] || [ "$COUNTS" != success ]; then
+          if [ "$E2E" != success ] || [ "$COUNTS" != success ]; then
             echo "::warning title=e2e-docker::Docker の E2E が通っていないか、件数が足りない（$result）"
           fi
       # 秘密は入らない（この job は secrets を使わず、E2E は偽の値だけで動く）
       - name: 失敗した回の出力とログを残す
-        if: ${{ !cancelled() && (steps.docker_e2e.outcome == 'failure' || steps.full_e2e.outcome == 'failure' || steps.counts.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.e2e.outcome == 'failure' || steps.counts.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-docker-logs-${{ github.run_attempt }}
+          name: e2e-docker-logs-${{ matrix.suite }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e-docker/
           retention-days: 30

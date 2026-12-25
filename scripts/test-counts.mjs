@@ -1,4 +1,4 @@
-// テストの件数の下限の検査（mise run test:counts:unit / test:counts:e2e / test:counts:docker）。
+// テストの件数の下限の検査（mise run test:counts:unit / test:counts:e2e / test:counts:docker / test:counts:full）。
 // vitest・@cloudflare/vitest-plugin・Playwright の更新で、テストが黙って走らなくなっても CI は緑のままになる。
 // 各テストのタスクが書き出した結果から合格した件数を数え、test-counts.json の下限を下回ったら落とす。
 // 読んだ結果は、判定に関わらず消す。テストを流し直さずに、古い結果でもう一度通ることが無いようにするため。

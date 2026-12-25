@@ -123,7 +123,17 @@ describe("CLI", () => {
       "test:unit:dashboard",
     ]);
     assert.deepEqual(Object.keys(table.e2e), ["test:e2e:gateway", "test:e2e:dashboard"]);
-    assert.deepEqual(Object.keys(table.docker), ["test:e2e:docker", "test:e2e:full"]);
+    assert.deepEqual(Object.keys(table.docker), ["test:e2e:docker"]);
+    assert.deepEqual(Object.keys(table.full), ["test:e2e:full"]);
+  });
+  it("Docker の E2E の 2 つは、別々の job で流すので片方の結果だけで判定できる", () => {
+    writeAll("docker");
+    const docker = run("docker");
+    assert.equal(docker.status, 0, docker.stdout + docker.stderr);
+    assert.equal(run("full").status, 1);
+    writeAll("full");
+    const full = run("full");
+    assert.equal(full.status, 0, full.stdout + full.stderr);
   });
   it("全部が下限以上なら 0。読んだ結果は消すので、続けてもう一度数えると落ちる", () => {
     writeAll("unit");

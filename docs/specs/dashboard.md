@@ -386,7 +386,7 @@ GitHub App の `callback_urls` は `/callback` の 1 本だけ（manifest `scrip
 
 ### D17. ブラウザの E2E（Playwright）の構成
 
-- `@playwright/test` は `apps/dashboard` の devDependency。ブラウザは `pnpm exec playwright install chromium`（mise のタスク `test:e2e:dashboard:install`。`test:e2e:dashboard` が依存する。**CI は置かない**ので、ローカルの初回だけブラウザのダウンロードが走ることを docs に書く）。Chromium だけで足りる。
+- `@playwright/test` は `apps/dashboard` の devDependency。ブラウザは `pnpm exec playwright install chromium`（mise のタスク `test:e2e:dashboard:install`。`test:e2e:dashboard` が依存する。ブラウザのダウンロードは、ローカルでは初回だけ、CI の `e2e` job では毎回走る）。Chromium だけで足りる。
 - 起動: Playwright の `globalSetup`（または `webServer`）が、gateway の E2E の `global-setup.ts`（`apps/gateway/test/e2e/global-setup.ts`）と同じ作りで、偽 GitHub（`startFakeGitHub`）・偽の agent Worker・`wrangler dev`（ビルド済みの `dist` を `assets` から配信）を起動する。**既存の起動処理を共有するために `apps/gateway/test/support/` へ切り出す**か、dashboard の E2E から import する（M6 の最初に手元で決める）。
 - データの作り方: 偽 GitHub のログイン（`/login/oauth/authorize` は偽サーバーが即承認）で実ブラウザのログインを通し、タスクは**実際の MCP 経路**（`task_start`）で作って、偽の agent の台本で終端まで進める（完了・失敗・キャンセル・consult を混ぜる）。時刻依存（「今日」のタイムライン）は、`ENVIRONMENT=test` のときだけ使える時計の差し替え（既存の `/__test/` ルートの流儀）で固定する。
 - 偽の Cloudflare API: `CLOUDFLARE_API_BASE` を偽サーバーに向け、(1) 正常、(2) 一部の項目が 403 / 空、(3) 5xx を切り替える。画面の「取得できない」の表示と、他の項目が生きていることを確かめる。

@@ -1,7 +1,7 @@
 // Renovate の設定。依存の更新の PR を自動で作り、CI が通れば 3 日待ちのうえで自動でマージする
 // （GitHub App「Renovate」をこのリポジトリに入れると動く）。一部の依存は PR を作るだけで、マージは人がする（下の packageRules）。
 // 対象: pnpm（package.json と pnpm-lock.yaml）、mise.toml の道具、GitHub Actions（SHA 固定のまま）、
-// Terraform の provider と本体、Dockerfile の土台のイメージ。
+// Terraform の provider と本体、Dockerfile のイメージ。
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
@@ -11,7 +11,7 @@
     ":semanticCommits",
   ],
   timezone: "Asia/Tokyo",
-  // PR を作るのは月曜の終日。Mend の無料のアプリは最初のマージまで 1 日 1 回しか動かないので、時間を狭くすると当たらない
+  // PR を作るのは月曜の終日（月 1 回の組は下の規則、脆弱性の修正は曜日を問わない）。Mend の無料のアプリは最初のマージまで 1 日 1 回しか動かないので、時間を狭くすると当たらない
   schedule: ["* * * * 1"],
   prConcurrentLimit: 10,
   // 標準の 1 時間に 2 件までだと、1 日 1 回の実行では週に 2 件しか作られないので、制限を外す（同時に開く数は上で抑える）
@@ -22,7 +22,7 @@
   internalChecksFilter: "strict",
   // 脆弱性の修正も 3 日待つ（標準では待たない）
   vulnerabilityAlerts: { minimumReleaseAge: "3 days" },
-  // 自動マージは月曜 10:00 から金曜 8:00 まで（途切れなし）。下流は毎朝 main を取り込むので、本番に届くのは火〜金の朝だけになる
+  // 自動マージは月曜 10:00 から金曜 8:00 まで（途切れなし）。下流は毎朝 main を取り込むので、自動で入った更新が本番に届くのは火〜金の朝だけになる
   automergeSchedule: ["* 10-23 * * 1", "* * * * 2-4", "* 0-7 * * 5"],
   // GitHub の auto-merge を使うと上の時間が守られないので、Renovate 自身にマージさせる
   platformAutomerge: false,
@@ -43,7 +43,7 @@
     { groupName: "node", matchPackageNames: ["node"] },
     // pnpm は mise.toml と package.json の packageManager の両方にあるので、1 つの PR にまとめる
     { groupName: "pnpm", matchPackageNames: ["pnpm"] },
-    // Sandbox の SDK（npm）と土台のイメージ（Dockerfile）は版を揃えるので、1 つの PR にまとめる
+    // Sandbox の SDK（npm）とイメージ（Dockerfile）は版を揃えるので、1 つの PR にまとめる
     { groupName: "Cloudflare Sandbox", matchDepNames: ["@cloudflare/sandbox", "docker.io/cloudflare/sandbox"] },
     {
       // 下流の取り込みは .github/workflows の変更で止まり、人が手で取り込む。月 1 回・1 つの PR にまとめて、止まる回数を減らす。

@@ -42,7 +42,8 @@ const ORDER = [
   "test:plugin",
   "test:infra",
   "test:fake-github",
-  "test:guards",
+  "test:guards:pnpm",
+  "test:guards:upgrade",
   "test:e2e:gateway",
   "test:e2e:gateway:nologs",
   "test:e2e:gateway:userids",
@@ -69,6 +70,8 @@ const AGENT_ALL = [
   "test:promote-state",
   "test:scale-facts",
   "test:pm-prepare",
+  // 直前の版が作った状態を、いまの版で開けるか
+  "test:guards:upgrade",
   "test:e2e:docker",
   "test:e2e:full",
 ];
@@ -102,6 +105,7 @@ const RULES = [
   ],
 
   // ---- packages ----
+  // audit・models・web-format は agent の依存なので、直前の版の状態を開く検査（test:guards:upgrade）も流す
   [
     "packages/dashboard-contract/**",
     [
@@ -112,12 +116,24 @@ const RULES = [
       DASHBOARD_E2E,
     ],
   ],
-  ["packages/models/**", ["test:unit:models", "test:unit:gateway", "test:unit:agent"]],
+  [
+    "packages/models/**",
+    ["test:unit:models", "test:unit:gateway", "test:unit:agent", "test:guards:upgrade"],
+  ],
   // web の結果の整形。ワーカー（agent）と consult（gateway の UserDO）が使う
-  ["packages/web-format/**", ["test:unit:web-format", "test:unit:gateway", "test:unit:agent"]],
+  [
+    "packages/web-format/**",
+    ["test:unit:web-format", "test:unit:gateway", "test:unit:agent", "test:guards:upgrade"],
+  ],
   [
     "packages/audit/**",
-    ["test:unit:audit", "test:unit:gateway", "test:unit:agent", "test:unit:web"],
+    [
+      "test:unit:audit",
+      "test:unit:gateway",
+      "test:unit:agent",
+      "test:unit:web",
+      "test:guards:upgrade",
+    ],
   ],
 
   // ---- gateway ----
@@ -148,6 +164,14 @@ const RULES = [
   ["apps/gateway/**", GATEWAY_ALL],
 
   // ---- agent ----
+  // 直前の版の状態を開く検査（test:guards:upgrade）自身と、それが使う部品
+  ["apps/agent/test/upgrade/**", ["test:guards:upgrade"]],
+  ["apps/agent/vitest.upgrade.config.ts", ["test:guards:upgrade"]],
+  ["apps/agent/test/unit/support/**", ["test:unit:agent", "test:guards:upgrade"]],
+  [
+    "apps/agent/test/support/fake-sandbox.ts",
+    ["test:guards:upgrade", "test:e2e:docker", "test:e2e:full"],
+  ],
   ["apps/agent/test/unit/**", ["test:unit:agent"]],
   ["apps/agent/test/contract/**", ["test:unit:agent"]],
   ["apps/agent/vitest.config.ts", ["test:unit:agent"]],
@@ -184,11 +208,15 @@ const RULES = [
   ["scripts/fixtures/github-app/**", ["test:github-app"]],
   ["scripts/pm-prepare*.mjs", ["test:pm-prepare"]],
   ["scripts/infra-guards*.mjs", ["test:guards:unit"]],
-  // pnpm の歯止め。関数（-lib）は本物の pnpm での検査（test:guards）も使う
+  // pnpm の歯止め。関数（-lib）は本物の pnpm での検査（test:guards:pnpm）も使う
   ["scripts/pnpm-guards-lib.test.mjs", ["test:guards:unit"]],
-  ["scripts/pnpm-guards-lib.mjs", ["test:guards:unit", "test:guards"]],
-  ["scripts/pnpm-guards.test.mjs", ["test:guards"]],
-  ["scripts/fixtures/pnpm-guards/**", ["test:guards"]],
+  ["scripts/pnpm-guards-lib.mjs", ["test:guards:unit", "test:guards:pnpm"]],
+  ["scripts/pnpm-guards.test.mjs", ["test:guards:pnpm"]],
+  ["scripts/fixtures/pnpm-guards/**", ["test:guards:pnpm"]],
+  // 直前の版の状態を開く検査
+  ["scripts/state-upgrade-lib.test.mjs", ["test:guards:unit"]],
+  ["scripts/state-upgrade-lib.mjs", ["test:guards:unit", "test:guards:upgrade"]],
+  ["scripts/state-upgrade.mjs", ["test:guards:upgrade"]],
   ["scripts/promote-state*.mjs", ["test:promote-state"]],
   ["scripts/scale-facts*.mjs", ["test:scale-facts"]],
   ["scripts/setup.sh", ["test:setup"]],

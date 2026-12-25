@@ -129,12 +129,20 @@ description = "commit の作者の静的な検査（scripts/commit-author.test.m
 run = "node --test scripts/commit-author.test.mjs"
 
 [tasks."test:guards:unit"]
-description = "静的な歯止め。infra/main.tf の戻せない資源に prevent_destroy = true があることと、歯止めの検査に使う純粋な関数（infra/main.tf と pnpm-workspace.yaml の読み取り、テストの件数の判定）の Unit テスト。node:test。pnpm も terraform もネットワークも使わない"
-run = "node --test scripts/infra-guards.test.mjs scripts/pnpm-guards-lib.test.mjs scripts/test-counts.test.mjs"
+description = "静的な歯止め。infra/main.tf の戻せない資源に prevent_destroy = true があることと、歯止めの検査に使う純粋な関数（infra/main.tf と pnpm-workspace.yaml の読み取り、テストの件数の判定、直前の版の状態を開く検査の判断）の Unit テスト。node:test。pnpm も terraform もネットワークも使わない"
+run = "node --test scripts/infra-guards.test.mjs scripts/pnpm-guards-lib.test.mjs scripts/test-counts.test.mjs scripts/state-upgrade-lib.test.mjs"
 
 [tasks."test:guards"]
+description = "依存の更新を人が見ずに入れるための歯止め（test:guards:pnpm + test:guards:upgrade）。CI の build が流す"
+depends = ["test:guards:pnpm", "test:guards:upgrade"]
+
+[tasks."test:guards:pnpm"]
 description = "pnpm の歯止め（strictPeerDependencies・minimumReleaseAge）が実際に効いているかの検査。本物の pnpm-workspace.yaml の設定を一時の workspace に置き、偽の registry（手元の HTTP。公開日は実行時刻から計算）と本物の pnpm で install して、失敗することと、設定を外すと成功することを確かめる。ネットワークは使わない"
 run = "node --test scripts/pnpm-guards.test.mjs"
+
+[tasks."test:guards:upgrade"]
+description = "直前の版が作った AgentDO の状態（回答待ち・完了）を、いまの版で開いて続けられるかの検査。比べる相手（base）の木を一時ディレクトリに展開して、その lockfile で install し、状態を書き出してから、いまの作業ツリーで開く。base は CI では HEAD^1、手元では origin/main との merge-base（HEAD と同じなら HEAD^1）。--base <ref> で指定もできる: mise run test:guards:upgrade -- --base <ref>。Docker・モデルは使わない（pnpm install は、ストアに無い版を取るときにネットワークを使う）"
+run = "node scripts/state-upgrade.mjs"
 
 [tasks."test:counts:unit"]
 description = "Unit テストの件数の下限（scripts/test-counts.json）。test:unit の後に流す。直前の結果から合格した件数を数え、下回る・結果が無い・壊れているなら落ちる。数えた結果は消すので、もう一度数えるにはテストを流し直す"

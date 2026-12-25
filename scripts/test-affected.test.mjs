@@ -148,6 +148,7 @@ describe("planTests: contract・gateway・agent・web・packages", () => {
       "test:unit:models",
       "test:unit:gateway",
       "test:unit:agent",
+      "test:guards:upgrade",
     ]);
   });
   it("packages/web-format は agent と gateway の unit に波及する（ワーカーと consult が共有する）", () => {
@@ -156,6 +157,7 @@ describe("planTests: contract・gateway・agent・web・packages", () => {
       "test:unit:web-format",
       "test:unit:gateway",
       "test:unit:agent",
+      "test:guards:upgrade",
     ]);
   });
   it("packages/audit は gateway・agent・web の unit に波及する", () => {
@@ -165,6 +167,7 @@ describe("planTests: contract・gateway・agent・web・packages", () => {
       "test:unit:gateway",
       "test:unit:agent",
       "test:unit:web",
+      "test:guards:upgrade",
     ]);
   });
 });
@@ -179,17 +182,17 @@ describe("planTests: scripts・plugin・infra・docs", () => {
     assert.deepEqual(tasks(["scripts/promote-state.test.mjs"]), ["lint", "test:promote-state"]);
     assert.deepEqual(tasks(["scripts/test-affected-lib.mjs"]), ["lint", "test:test-affected"]);
   });
-  it("歯止めの検査は、関数なら test:guards:unit、本物の pnpm を動かす部分なら test:guards", () => {
+  it("歯止めの検査は、関数なら test:guards:unit、本物の pnpm を動かす部分なら test:guards:pnpm", () => {
     assert.deepEqual(tasks(["scripts/pnpm-guards-lib.mjs"]), [
       "lint",
       "test:guards:unit",
-      "test:guards",
+      "test:guards:pnpm",
     ]);
     assert.deepEqual(tasks(["scripts/pnpm-guards-lib.test.mjs"]), ["lint", "test:guards:unit"]);
-    assert.deepEqual(tasks(["scripts/pnpm-guards.test.mjs"]), ["lint", "test:guards"]);
+    assert.deepEqual(tasks(["scripts/pnpm-guards.test.mjs"]), ["lint", "test:guards:pnpm"]);
     assert.deepEqual(tasks(["scripts/fixtures/pnpm-guards/fake-registry.mjs"]), [
       "lint",
-      "test:guards",
+      "test:guards:pnpm",
     ]);
     for (const f of [
       "test-counts.mjs",
@@ -198,6 +201,35 @@ describe("planTests: scripts・plugin・infra・docs", () => {
       "test-counts.json",
     ])
       assert.deepEqual(tasks([`scripts/${f}`]), ["lint", "test:guards:unit"], f);
+  });
+  it("直前の版の状態を開く検査は、agent の src・検査自身の変更で流れる", () => {
+    for (const f of [
+      "apps/agent/src/agent-do.ts",
+      "apps/agent/wrangler.jsonc",
+      "apps/agent/test/unit/support/agent-fixture.ts",
+      "apps/agent/test/support/fake-sandbox.ts",
+    ]) {
+      assert.ok(tasks([f]).includes("test:guards:upgrade"), f);
+    }
+    for (const f of [
+      "apps/agent/test/upgrade/write.upgrade.test.ts",
+      "apps/agent/vitest.upgrade.config.ts",
+      "scripts/state-upgrade.mjs",
+    ]) {
+      assert.deepEqual(tasks([f]), ["lint", "test:guards:upgrade"], f);
+    }
+    assert.deepEqual(tasks(["scripts/state-upgrade-lib.mjs"]), [
+      "lint",
+      "test:guards:unit",
+      "test:guards:upgrade",
+    ]);
+    assert.deepEqual(tasks(["scripts/state-upgrade-lib.test.mjs"]), ["lint", "test:guards:unit"]);
+  });
+  it("共通の部品は、もとのテストも流れる", () => {
+    assert.ok(tasks(["apps/agent/test/unit/support/agent-fixture.ts"]).includes("test:unit:agent"));
+    const t = tasks(["apps/agent/test/support/fake-sandbox.ts"]);
+    assert.ok(t.includes("test:e2e:docker"));
+    assert.ok(t.includes("test:e2e:full"));
   });
   it("docs-check は lint の中で流れるので lint だけ", () => {
     assert.deepEqual(tasks(["scripts/docs-check-lib.mjs"]), ["lint"]);
@@ -239,7 +271,8 @@ describe("planTests: 安全側と合成", () => {
   it("pnpm の設定・lockfile・package.json の変更では、pnpm の歯止めの検査も流れる", () => {
     for (const f of ["pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json"]) {
       const t = tasks([f]);
-      assert.ok(t.includes("test:guards"), f);
+      assert.ok(t.includes("test:guards:pnpm"), f);
+      assert.ok(t.includes("test:guards:upgrade"), f);
       assert.ok(t.includes("test:guards:unit"), f);
     }
   });

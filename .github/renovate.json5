@@ -1,5 +1,7 @@
-// Renovate の設定。依存の更新の PR を自動で作る（GitHub App「Renovate」をこのリポジトリに入れると動く）。
-// 対象: pnpm（package.json と pnpm-lock.yaml）、mise.toml の道具、GitHub Actions（SHA 固定のまま）、Terraform の provider。
+// Renovate の設定。依存の更新の PR を自動で作り、CI が通れば 3 日待ちのうえで自動でマージする
+// （GitHub App「Renovate」をこのリポジトリに入れると動く）。一部の依存は PR を作るだけで、マージは人がする（下の packageRules）。
+// 対象: pnpm（package.json と pnpm-lock.yaml）、mise.toml の道具、GitHub Actions（SHA 固定のまま）、
+// Terraform の provider と本体、Dockerfile のイメージ。
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
@@ -9,54 +11,85 @@
     ":semanticCommits",
   ],
   timezone: "Asia/Tokyo",
-  // PR が一度に増えすぎないよう、週に 1 回にまとめる
-  schedule: ["before 9am on monday"],
+  // PR を作るのは月曜の終日（月 1 回の組は下の規則、脆弱性の修正は曜日を問わない）。Mend の無料のアプリは最初のマージまで 1 日 1 回しか動かないので、時間を狭くすると当たらない
+  schedule: ["* * * * 1"],
   prConcurrentLimit: 10,
-  // 公開直後の版は取り下げ・乗っ取りの危険があるので、3 日待ってから上げる
+  // 標準の 1 時間に 2 件までだと、1 日 1 回の実行では週に 2 件しか作られないので、制限を外す（同時に開く数は上で抑える）
+  prHourlyLimit: 0,
+  // 公開直後の版は取り下げ・乗っ取りの危険があるので、3 日待ってから上げる。
+  // 間接の依存と lockfile の中身には、pnpm-workspace.yaml の minimumReleaseAge（4320 分）が効く
   minimumReleaseAge: "3 days",
   internalChecksFilter: "strict",
+  // 脆弱性の修正も 3 日待つ（標準では待たない）
+  vulnerabilityAlerts: { minimumReleaseAge: "3 days" },
+  // 自動マージは月曜 10:00 から金曜 8:00 まで（途切れなし）。下流は毎朝 main を取り込むので、自動で入った更新が本番に届くのは火〜金の朝だけになる
+  automergeSchedule: ["* 10-23 * * 1", "* * * * 2-4", "* 0-7 * * 5"],
+  // GitHub の auto-merge を使うと上の時間が守られないので、Renovate 自身にマージさせる
+  platformAutomerge: false,
+  // 自動マージの判定は、ブランチが main より遅れているかを見ない。遅れたら rebase させて、最新の main で CI を通してからマージする
+  rebaseWhen: "behind-base-branch",
   // 依存の更新の PR を開いたままにすると、Dependency Dashboard（issue）に一覧が出る
   dependencyDashboard: { enabled: true },
-  lockFileMaintenance: {
-    enabled: true,
-    schedule: ["before 9am on the first day of the month"],
-  },
+  automerge: true,
+  // lockfile の作り直し（lock file maintenance）は、Docker の E2E が必須チェックになるまで使わない
+  lockFileMaintenance: { enabled: false },
+  // packageRules は後に書いた規則が勝つ。人がマージする規則は、まとめ方の規則より後ろに置く
   packageRules: [
-    {
-      // Pi の 4 つ（pi-ai・pi-durable・chord・pi-schema）と agents は同じ minor で揃える必要がある
-      // （agents の peerDependencies が `~1.9.0 || ~1.10.0` のように Pi の minor を限る）。1 つの PR にまとめ、自動では入れない。
-      // pi-ai を上げると patches/ のパッチ（pnpm-workspace.yaml の patchedDependencies）の版が合わなくなり、
-      // install が ERR_PNPM_UNUSED_PATCH で止まる。パッチの作り直し（または上流に載ったら削除）は patches/README.md の手順で行う。
-      // 状態の版が上がる更新は agent を戻せなくなるので、docs/UPGRADING も書き換える。
-      groupName: "Pi and agents",
-      matchPackageNames: ["@earendil-works/**", "agents"],
-      automerge: false,
-      prBodyNotes: [
-        "Pi・agents の更新: `patches/` のパッチを作り直す（`patches/README.md`）。状態の版が上がるなら `docs/UPGRADING.md` / `docs/UPGRADING.ja.md` を書き換える。",
-      ],
-    },
     {
       // Cloudflare の Workers の実行環境とテストの道具はまとめて上げる
       groupName: "Cloudflare workers tooling",
       matchPackageNames: ["wrangler", "workerd", "@cloudflare/vitest-plugin", "@cloudflare/workers-types"],
     },
+    { groupName: "node", matchPackageNames: ["node"] },
+    // pnpm は mise.toml と package.json の packageManager の両方にあるので、1 つの PR にまとめる
+    { groupName: "pnpm", matchPackageNames: ["pnpm"] },
+    // Sandbox の SDK（npm）とイメージ（Dockerfile）は版を揃えるので、1 つの PR にまとめる
+    { groupName: "Cloudflare Sandbox", matchDepNames: ["@cloudflare/sandbox", "docker.io/cloudflare/sandbox"] },
     {
-      // 開発用の依存（devDependencies）の minor・patch は CI が通れば自動で入れる
-      matchDepTypes: ["devDependencies"],
-      matchUpdateTypes: ["minor", "patch"],
-      matchPackageNames: ["!wrangler", "!workerd", "!@cloudflare/vitest-plugin", "!@cloudflare/workers-types"],
-      automerge: true,
+      // 下流の取り込みは .github/workflows の変更で止まり、人が手で取り込む。月 1 回・1 つの PR にまとめて、止まる回数を減らす。
+      // Terraform も同じ PR に入れると、下流で手で取り込むときの PR に plan が出る
+      groupName: "GitHub Actions and Terraform",
+      matchManagers: ["github-actions", "terraform"],
+      separateMajorMinor: false,
+      schedule: ["* * 1 * *"],
     },
     {
-      // GitHub Actions の digest と patch は CI が通れば自動で入れる
+      // Terraform 本体は mise.toml にもあるので、同じ PR に入れる
+      groupName: "GitHub Actions and Terraform",
+      matchManagers: ["mise"],
+      matchDepNames: ["terraform"],
+      separateMajorMinor: false,
+      schedule: ["* * 1 * *"],
+    },
+    {
+      // 版が変わらず SHA だけが動く更新（タグの付け替えと、SHA 固定への置き換え）は、いつ動いたかが取れず 3 日待ちを確かめられない。
+      // 上の組に混ぜると組の全体が自動で入らなくなるので、別の PR に分けて、マージは人がする
+      groupName: "GitHub Actions digests",
       matchManagers: ["github-actions"],
-      matchUpdateTypes: ["digest", "patch", "pinDigest"],
-      automerge: true,
+      matchUpdateTypes: ["digest", "pinDigest"],
+      automerge: false,
     },
     {
-      // node・pnpm は package.json の engines / packageManager と mise.toml の両方にあるので、1 つの PR にまとめる
-      groupName: "node and pnpm",
-      matchPackageNames: ["node", "pnpm"],
+      // Pi の 4 つ（pi-ai・pi-durable・chord・pi-schema）と agents は同じ minor で揃える必要がある
+      // （agents の peerDependencies が `~1.9.0 || ~1.10.0` のように Pi の minor を限る）ので、1 つの PR にまとめる。
+      // pi-ai を上げると patches/ のパッチ（pnpm-workspace.yaml の patchedDependencies）の版が合わなくなり、
+      // install が ERR_PNPM_UNUSED_PATCH で止まる。パッチの作り直し（または上流に載ったら削除）は patches/README.md の手順で行う。
+      // 状態の版が上がる更新は agent を戻せなくなるので、docs/UPGRADING も書き換える。
+      groupName: "Pi and agents",
+      matchPackageNames: ["@earendil-works/**", "agents"],
+      prBodyNotes: ["`patches/` のパッチを見直す（`patches/README.md`）。状態の版が上がるなら `docs/UPGRADING.md` / `docs/UPGRADING.ja.md` を書き換える。"],
     },
+    // ここから下は、Docker の E2E が必須チェックになるまで、マージは人がする。
+    // 組の中に 1 つでも人がマージするものがあると組の全体が自動で入らないので、Dockerfile の node は mise の node と分ける
+    { matchManagers: ["dockerfile"], groupName: "container images", automerge: false },
+    // Sandbox は上の規則で "container images" に移るので、ここで組の名前を戻す
+    {
+      groupName: "Cloudflare Sandbox",
+      matchDepNames: ["@cloudflare/sandbox", "docker.io/cloudflare/sandbox"],
+      automerge: false,
+      // イメージは公開日時が取れないと 3 日待ちのまま PR に載らず、npm の側だけが上がった PR になりうる
+      prBodyNotes: ["`apps/agent/package.json` の `@cloudflare/sandbox` と `apps/agent/Dockerfile` の `cloudflare/sandbox` の版が揃っているかを確かめる。片方だけなら、もう片方も同じ版にしてからマージする。"],
+    },
+    { matchPackageNames: ["@earendil-works/**", "agents"], automerge: false },
   ],
 }

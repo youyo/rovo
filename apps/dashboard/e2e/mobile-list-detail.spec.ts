@@ -72,7 +72,10 @@ test("(L2b) 390px: 詳細の URL を直接開いたときの「← 一覧」は�
 test("(L3) 390px: 狭い幅のレールの所要時間は短い表記（M:SS / N s）", async ({ page }) => {
   await loginAs(page, s.users.alice);
   await narrow(page);
-  const times = await page.locator("a.rail-row .rail-time").allTextContents();
+  const cells = page.locator("a.rail-row .rail-time");
+  // 一覧の行は、ヘッダより後に届く応答で描かれる。描かれる前に読むと 0 件になる
+  await expect(cells).not.toHaveCount(0);
+  const times = await cells.allTextContents();
   expect(times.length).toBeGreaterThan(0);
   for (const t of times) expect(t).toMatch(/^(\d+s|\d+:\d{2}(:\d{2})?)$/);
 });

@@ -21,8 +21,10 @@ test("(LG1) 未ログインで開くと、ロゴ・見出し・説明・ボタ�
   const logo = page.locator("section.login img.brand-mark");
   await expect(logo).toBeVisible();
   await expect(logo).toHaveAttribute("src", "/dashboard/assets/brand/rovo-mark.svg");
-  // 画像が実際に読めている（壊れた画像ではない）
-  expect(await logo.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  // 画像が実際に読めている（壊れた画像ではない）。大きさは CSS で決まるので読み込みの前から「見える」。読み終わりは別に待つ
+  await expect
+    .poll(() => logo.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0);
   await expect(page.locator("section.login")).toContainText(
     "自分とチームのタスクの進み具合・ログ・費用",
   );

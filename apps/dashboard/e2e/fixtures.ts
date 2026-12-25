@@ -32,6 +32,9 @@ export const test = base.extend<{ net: NetworkLog; lang: "ja" | "en" | null }>({
       );
     }
     await use(context);
+    // テストの本体が終わった時点で、差し替え（route.fetch）が取得中のことがある（自動更新など）。
+    // そのまま閉じると「route.fetch: Test ended」で失敗するので、検証が終わった後に残りを捨てる
+    for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" });
   },
   baseURL: async ({ browserName: _ }, use) => {
     await use(readState().baseUrl);

@@ -2,10 +2,10 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { writeDevVars } from "./dev-vars";
+import { join } from "node:path";
 import { acquireLock } from "./docker-lock";
 import { e2eLog } from "./e2e-log";
+import { placeDevFiles } from "./local-config";
 
 export const AGENT_DIR = join(import.meta.dirname, "..", "..");
 export const REPO_ROOT = join(AGENT_DIR, "..", "..");
@@ -194,7 +194,15 @@ export async function startWrangler(opts: StartWranglerOptions): Promise<Running
   }
   try {
     sweepStaleWranglers();
-    return await startLocked(opts, releaseLock);
+    // --local は先頭の Worker にしか効かない。2 つ目以降は、遠隔のバインディングを外した設定を起動中だけ置いて渡す。
+    // 設定ファイルの隣の .dev.vars も起動中だけ書く。前回の異常終了の残骸は、書く前に戻す（local-config.ts・dev-vars.ts）
+    const files = placeDevFiles(REPO_ROOT, opts.configs.slice(1), opts.configVars ?? {});
+    try {
+      return await startLocked(opts, files, releaseLock);
+    } catch (e) {
+      files.restore();
+      throw e;
+    }
   } catch (e) {
     releaseLock();
     throw e;
@@ -203,6 +211,7 @@ export async function startWrangler(opts: StartWranglerOptions): Promise<Running
 
 async function startLocked(
   opts: StartWranglerOptions,
+  files: ReturnType<typeof placeDevFiles>,
   releaseLock: () => void,
 ): Promise<RunningWrangler> {
   const port = opts.port ?? (await freePort());
@@ -214,7 +223,7 @@ async function startLocked(
     "dev",
     // 遠隔のバインディング（AI）を切る。E2E は偽のサーバーだけを使い、付けないと起動に Cloudflare の認証が要る（CI には無い）
     "--local",
-    ...opts.configs.flatMap((c) => ["-c", c]),
+    ...[...opts.configs.slice(0, 1), ...files.configs].flatMap((c) => ["-c", c]),
     "--ip",
     "127.0.0.1",
     "--port",
@@ -227,15 +236,6 @@ async function startLocked(
     "--log-level",
     "info",
   ];
-  // 設定ファイルの隣の .dev.vars に起動中だけ書く。前回の異常終了の残骸は、書く前に戻す（dev-vars.ts）
-  const restores = Object.entries(opts.configVars ?? {}).map(([config, vars]) =>
-    writeDevVars(join(REPO_ROOT, dirname(config), ".dev.vars"), vars),
-  );
-  const restoreDevVars = () => {
-    process.off("exit", restoreDevVars);
-    for (const r of restores) r();
-  };
-  process.on("exit", restoreDevVars);
   const containersBefore = listAgentContainers();
   // wrangler の出力は、テストを流した場所の外（$TMPDIR/rovo-e2e-logs/…）に保存する。失敗の調査はこのファイルを読む
   const wranglerLog = e2eLog().wranglerLog(
@@ -284,7 +284,7 @@ async function startLocked(
   };
   const stopAndClean = async () => {
     await e2eLog().timed("wrangler stop", stop);
-    restoreDevVars();
+    files.restore();
     // wrangler はプロキシのサイドカーを残すことがある。この起動中に増えた分だけ片付ける（既存の開発セッションは触らない）
     removeNewContainers(containersBefore);
     releaseLock();
@@ -297,7 +297,6 @@ async function startLocked(
     if (child.exitCode !== null) {
       if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL"); // 子孫が残っていれば止める
       forget();
-      restoreDevVars();
       throw new Error(
         `wrangler dev が終了しました (code=${child.exitCode})。ログ: ${wranglerLog.path}\n${logs.join("")}`,
       );

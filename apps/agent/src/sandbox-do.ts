@@ -50,6 +50,7 @@ import {
   planPython,
 } from "./deps-lang";
 import { DEPS_FETCH_SCRIPT, DEPS_RESTORE_SCRIPT, DEPS_STASH_SCRIPT } from "./deps-scripts";
+import { eagerStdout } from "./eager-stdout";
 import { addOutboundDenied, type OutboundDeniedState } from "./outbound-denied";
 import type { OutboundGatewayProps } from "./outbound-gateway";
 import { maskSecrets } from "./redact";
@@ -846,8 +847,10 @@ export class SandboxDO extends DurableObject<Env> implements SandboxPort {
       const real = await this.realPath(abs, true);
       const size = await this.rawExec(["stat", "-c", "%s", "--", real], { timeoutMs: 10_000 });
       if (size.exitCode !== 0) throw new Error(`cannot read ${abs}: ${size.stderr.trim()}`);
-      if (Number(size.stdout.trim()) > MAX_FILE_BYTES) throw new Error(`file is too large: ${abs}`);
-      const res = await new Files(this.container()).readFile(real);
+      const tooLarge = () => new Error(`file is too large: ${abs}`);
+      if (Number(size.stdout.trim()) > MAX_FILE_BYTES) throw tooLarge();
+      const container = eagerStdout(this.container(), MAX_FILE_BYTES, tooLarge);
+      const res = await new Files(container).readFile(real);
       return res.text();
     });
   }

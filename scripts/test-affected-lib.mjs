@@ -183,6 +183,7 @@ const RULES = [
   ["scripts/github-app*.mjs", ["test:github-app"]],
   ["scripts/fixtures/github-app/**", ["test:github-app"]],
   ["scripts/pm-prepare*.mjs", ["test:pm-prepare"]],
+  ["scripts/infra-guards*.mjs", ["test:guards:unit"]],
   // pnpm の歯止め。関数（-lib）は本物の pnpm での検査（test:guards）も使う
   ["scripts/pnpm-guards-lib.test.mjs", ["test:guards:unit"]],
   ["scripts/pnpm-guards-lib.mjs", ["test:guards:unit", "test:guards"]],
@@ -209,6 +210,8 @@ const RULES = [
   ["docs/**", []],
   ["**/*.md", []],
   ["LICENSE", []],
+  // prevent_destroy は消えても terraform test が通るので、静的な検査も流す
+  ["infra/main.tf", ["test:guards:unit", "test:infra"]],
   ["infra/**", ["test:infra"]],
   // ルートの設定（mise.toml・package.json・pnpm-lock.yaml・pnpm-workspace.yaml・tsconfig*・biome.json・.github/**）と
   // どれにも当たらないファイルは、下の fallback で全部。

@@ -2,7 +2,7 @@
 // 本物の pnpm-workspace.yaml と本物の pnpm での検査は pnpm-guards.test.mjs（mise run test:guards）。
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { findGuardProblems, withoutSettings } from "./pnpm-guards-lib.mjs";
+import { findGuardProblems, requiredAgeMinutes, withoutSettings } from "./pnpm-guards-lib.mjs";
 
 const GOOD = `packages:
   - apps/*
@@ -87,6 +87,16 @@ describe("findGuardProblems: minimumReleaseAgeExclude", () => {
   });
   it("1 行で書いた一覧は読まずに落とす（読み違えて通さない）", () => {
     assert.equal(findGuardProblems(`${GOOD}minimumReleaseAgeExclude: ["a@1.0.0"]\n`).length, 1);
+  });
+});
+
+describe("requiredAgeMinutes", () => {
+  it("設定の値。3 日より短い・無い・数でないときは 3 日（縮めたときに、検査の境界まで一緒に縮まないように）", () => {
+    assert.equal(requiredAgeMinutes(GOOD), 4320);
+    assert.equal(requiredAgeMinutes(GOOD.replace("4320", "10080")), 10080);
+    assert.equal(requiredAgeMinutes(GOOD.replace("4320", "1440")), 4320);
+    assert.equal(requiredAgeMinutes(GOOD.replace("4320", "abc")), 4320);
+    assert.equal(requiredAgeMinutes(withoutSettings(GOOD, ["minimumReleaseAge"])), 4320);
   });
 });
 

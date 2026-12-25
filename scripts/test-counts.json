@@ -8,5 +8,9 @@
   "e2e": {
     "test:e2e:gateway": 125,
     "test:e2e:dashboard": 123
+  },
+  "docker": {
+    "test:e2e:docker": 108,
+    "test:e2e:full": 30
   }
 }

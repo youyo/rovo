@@ -123,6 +123,7 @@ describe("CLI", () => {
       "test:unit:dashboard",
     ]);
     assert.deepEqual(Object.keys(table.e2e), ["test:e2e:gateway", "test:e2e:dashboard"]);
+    assert.deepEqual(Object.keys(table.docker), ["test:e2e:docker", "test:e2e:full"]);
   });
   it("全部が下限以上なら 0。読んだ結果は消すので、続けてもう一度数えると落ちる", () => {
     writeAll("unit");

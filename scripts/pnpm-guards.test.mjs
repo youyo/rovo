@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startFakeRegistry } from "./fixtures/pnpm-guards/fake-registry.mjs";
-import { findGuardProblems, withoutSettings } from "./pnpm-guards-lib.mjs";
+import { findGuardProblems, requiredAgeMinutes, withoutSettings } from "./pnpm-guards-lib.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const HOUR = 60 * 60 * 1000;
@@ -21,6 +21,9 @@ const DAY = 24 * HOUR;
 const realWorkspace = readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8");
 // 一時の workspace に無いパッケージやパッチを指す設定だけを外す。ほかは本物のまま使う
 const guarded = withoutSettings(realWorkspace, ["packages", "patchedDependencies"]);
+// 待つ長さの境界は設定の値から取る（値を延ばしても、この検査を直さずに済むように）
+const REQUIRED_AGE = requiredAgeMinutes(realWorkspace) * 60 * 1000;
+const OLD = REQUIRED_AGE + 30 * DAY;
 
 let tmp;
 let registry;
@@ -29,14 +32,14 @@ let homes = 0;
 before(async () => {
   tmp = mkdtempSync(join(tmpdir(), "rovo-pnpm-guards-"));
   registry = await startFakeRegistry([
-    { name: "guard-host", version: "2.0.0", ageMs: 30 * DAY },
+    { name: "guard-host", version: "2.0.0", ageMs: OLD },
     {
       name: "guard-plugin",
       version: "1.0.0",
-      ageMs: 30 * DAY,
+      ageMs: OLD,
       peerDependencies: { "guard-host": "^1.0.0" },
     },
-    { name: "guard-fresh", version: "1.0.0", ageMs: 30 * DAY },
+    { name: "guard-fresh", version: "1.0.0", ageMs: OLD },
   ]);
 });
 after(async () => {
@@ -134,24 +137,24 @@ describe("minimumReleaseAge", () => {
   let lockfile;
 
   before(async () => {
-    registry.setAge("guard-fresh", 30 * DAY);
+    registry.setAge("guard-fresh", OLD);
     const dir = project(deps, relaxed);
     ok(await install(dir, "--lockfile-only"));
     lockfile = readFileSync(join(dir, "pnpm-lock.yaml"), "utf8");
   });
   const frozen = (settings) => install(project(deps, settings, lockfile), "--frozen-lockfile");
 
-  it("公開から 3 日未満の版を含む lockfile の install は失敗し、設定を外すと成功する", async () => {
-    registry.setAge("guard-fresh", 3 * DAY - HOUR);
+  it("待つ長さに足りない版を含む lockfile の install は失敗し、設定を外すと成功する", async () => {
+    registry.setAge("guard-fresh", REQUIRED_AGE - HOUR);
     fails(await frozen(guarded), /ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION/, /guard-fresh@1\.0\.0/);
     ok(await frozen(relaxed));
   });
-  it("3 日を過ぎれば、同じ lockfile のまま通る", async () => {
-    registry.setAge("guard-fresh", 3 * DAY + HOUR);
+  it("待つ長さを過ぎれば、同じ lockfile のまま通る", async () => {
+    registry.setAge("guard-fresh", REQUIRED_AGE + HOUR);
     ok(await frozen(guarded));
   });
-  it("急ぐときは、minimumReleaseAgeExclude に書いた版だけが 3 日を待たずに通る", async () => {
-    registry.setAge("guard-fresh", 3 * DAY - HOUR);
+  it("急ぐときは、minimumReleaseAgeExclude に書いた版だけが待たずに通る", async () => {
+    registry.setAge("guard-fresh", REQUIRED_AGE - HOUR);
     const base = withoutSettings(guarded, ["minimumReleaseAgeExclude"]);
     const exclude = (item) => `${base}\nminimumReleaseAgeExclude:\n  - ${item}\n`;
     ok(await frozen(exclude("guard-fresh@1.0.0")));

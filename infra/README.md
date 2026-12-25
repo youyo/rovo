@@ -89,7 +89,7 @@ CI では、デプロイのジョブにも state 用の secret を渡すこと�
 
 R2 のバケット 2 つ、KV、AI Gateway 2 つ、gateway の読み取り用トークンには `prevent_destroy = true` を付けてある（理由は `main.tf` の冒頭）。作り直しを含む plan は `Instance cannot be destroyed` で失敗する（`terraform destroy` も同じ）。止まらない削除もある（この節の最後）。作り直すときは、次の順で行う。
 
-1. 先に、対象の資源の `prevent_destroy = true` の行を外す変更を入れる。下流は upstream のファイルを書き換えないので、代わりに `infra/` に新しいファイル（例: `allow_destroy_override.tf`）を足し、外す資源だけを書く。`precondition` はそのまま残る。
+1. 先に、対象の資源の `prevent_destroy = true` の行を外す変更を入れる。下流は upstream のファイルを書き換えないので、代わりに `infra/` に新しいファイル（例: `allow_destroy_override.tf`）を足し、外す資源だけを書く。ファイル名は `override.tf` か `*_override.tf` にする（ほかの名前だと上書きにならず、同じ資源の二重の定義としてエラーになる）。`precondition` はそのまま残る。
 
    ```hcl
    resource "cloudflare_api_token" "ai_gateway_read" {

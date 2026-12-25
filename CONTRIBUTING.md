@@ -44,7 +44,7 @@ All three must exit with 0. If you only touched one area, running the related `t
 | `patterns` | `scan:secrets` |
 | `build` | `build`, `test:infra`, `test:fake-github`, `test:guards` |
 | `e2e` | `test:e2e:gateway`, `test:e2e:gateway:nologs`, `test:e2e:gateway:userids`, `test:e2e:dashboard`, `test:counts:e2e` |
-| `e2e-docker` | `test:e2e:docker`, `test:e2e:full`. Measurement only: the job stays green when the tests fail, and the result is in the job summary |
+| `e2e-docker` | `test:e2e:docker`, `test:e2e:full`, `test:counts:docker`. Measurement only: the job stays green when the tests fail, and the result is in the job summary |
 
 `patterns`, `build`, `e2e` and `e2e-docker` run only in `youyo/rovo`. `test:e2e:net` does not run in CI. `test:counts:*` fails when fewer tests pass than the minimums in `scripts/test-counts.json`, so that tests which silently stop running do not look green.
 

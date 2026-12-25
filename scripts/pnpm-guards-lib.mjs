@@ -35,6 +35,15 @@ export function withoutSettings(text, keys) {
 
 const MIN_RELEASE_AGE_MINUTES = 3 * 24 * 60;
 
+/**
+ * 効いているかを確かめる境界（分）。設定の値を使い、3 日より短い・無いときは 3 日にする。
+ * 縮めた値に境界を合わせると、「3 日未満の版を止める」ことを確かめられなくなるため。
+ */
+export function requiredAgeMinutes(text) {
+  const value = parseSettings(text).find((s) => s.key === "minimumReleaseAge")?.value ?? "";
+  return Math.max(MIN_RELEASE_AGE_MINUTES, /^\d+$/.test(value) ? Number(value) : 0);
+}
+
 // あるだけで歯止めが弱まる設定
 const FORBIDDEN = {
   trustLockfile: "true だと、lockfile に入った公開直後の版を調べずに入れる",

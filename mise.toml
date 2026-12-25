@@ -129,8 +129,8 @@ description = "commit の作者の静的な検査（scripts/commit-author.test.m
 run = "node --test scripts/commit-author.test.mjs"
 
 [tasks."test:guards:unit"]
-description = "歯止めの検査に使う純粋な関数（pnpm-workspace.yaml の設定の検査、テストの件数の判定）の Unit テスト。node:test。pnpm もネットワークも使わない"
-run = "node --test scripts/pnpm-guards-lib.test.mjs scripts/test-counts.test.mjs"
+description = "静的な歯止め。infra/main.tf の戻せない資源に prevent_destroy = true があることと、歯止めの検査に使う純粋な関数（infra/main.tf と pnpm-workspace.yaml の読み取り、テストの件数の判定）の Unit テスト。node:test。pnpm も terraform もネットワークも使わない"
+run = "node --test scripts/infra-guards.test.mjs scripts/pnpm-guards-lib.test.mjs scripts/test-counts.test.mjs"
 
 [tasks."test:guards"]
 description = "pnpm の歯止め（strictPeerDependencies・minimumReleaseAge）が実際に効いているかの検査。本物の pnpm-workspace.yaml の設定を一時の workspace に置き、偽の registry（手元の HTTP。公開日は実行時刻から計算）と本物の pnpm で install して、失敗することと、設定を外すと成功することを確かめる。ネットワークは使わない"
@@ -143,6 +143,10 @@ run = "node scripts/test-counts.mjs unit"
 [tasks."test:counts:e2e"]
 description = "E2E の件数の下限（scripts/test-counts.json）。test:e2e:gateway と test:e2e:dashboard の後に流す。数え方は test:counts:unit と同じ"
 run = "node scripts/test-counts.mjs e2e"
+
+[tasks."test:counts:docker"]
+description = "Docker の E2E の件数の下限（scripts/test-counts.json）。test:e2e:docker と test:e2e:full の後に流す。数え方は test:counts:unit と同じ"
+run = "node scripts/test-counts.mjs docker"
 
 [tasks."test:unit"]
 description = "Unit テスト（audit + models + web-format + dashboard + dashboard の成果物 + dashboard-contract + gateway + agent + agent の本物の git のテスト + web + デプロイスクリプト + 設定の生成器 + setup + github-app + byok + 依存キャッシュのスクリプト + 昇格の判断に渡す事実の収集スクリプト + pnpm / yarn の本体の用意スクリプト + test:affected の計画関数 + 歯止めの検査の関数）"
@@ -203,7 +207,7 @@ run = "node scripts/clef-model-experiment.mjs"
 [tasks."test:e2e:docker"]
 description = "agent の E2E（Docker 必須）。wrangler dev で実コンテナを起動し、偽サーバーで外向き通信の許可・拒否と Gateway→Agent の DO RPC を検証"
 dir = "apps/agent"
-run = "pnpm exec vitest run --config vitest.e2e.config.ts"
+run = ["rm -f ../../test-results/counts/test-e2e-docker.json", "pnpm exec vitest run --config vitest.e2e.config.ts {{vars.vitest_count}}=../../test-results/counts/test-e2e-docker.json"]
 # 負荷によるタイムアウトを避けるため、Unit などの他のテストと同時には走らせない
 wait_for = ["test:unit:gateway", "test:unit:agent", "test:unit:agent-git", "test:unit:web", "test:fake-github", "test:e2e:gateway", "test:e2e:gateway:nologs", "test:e2e:gateway:userids", "test:e2e:dashboard"]
 
@@ -211,7 +215,7 @@ wait_for = ["test:unit:gateway", "test:unit:agent", "test:unit:agent-git", "test
 description = "Gateway(MCP) → AgentDO → SandboxDO（実コンテナ）と、Web Research Service（apps/web。3つの Worker を同時に起動し、偽の Web / Clef / Web Search API を使う）の通しの E2E（Docker 必須）。Phase 3 のゴール（Draft PR・push・PR 本文の更新・トークンの失効）、Phase 4 の対話、Phase 5 の web_search / web_fetch の検証。test:e2e:docker と Docker コンテナの片付けが干渉しないよう、同時には走らせない"
 depends = ["build:dashboard"]
 dir = "apps/gateway"
-run = "pnpm exec vitest run --config vitest.e2e-full.config.ts"
+run = ["rm -f ../../test-results/counts/test-e2e-full.json", "pnpm exec vitest run --config vitest.e2e-full.config.ts {{vars.vitest_count}}=../../test-results/counts/test-e2e-full.json"]
 wait_for = ["test:e2e:docker"]
 
 [tasks."test:e2e"]

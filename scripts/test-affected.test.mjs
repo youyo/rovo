@@ -207,7 +207,12 @@ describe("planTests: scripts・plugin・infra・docs", () => {
     assert.deepEqual(tasks(["plugins/rovo-console/hooks/x.ts"]), ["lint", "test:plugin"]);
   });
   it("infra は test:infra", () => {
-    assert.deepEqual(tasks(["infra/main.tf"]), ["lint", "test:infra"]);
+    assert.deepEqual(tasks(["infra/outputs.tf"]), ["lint", "test:infra"]);
+  });
+  it("infra/main.tf は、prevent_destroy の静的な検査（test:guards:unit）も流す", () => {
+    assert.deepEqual(tasks(["infra/main.tf"]), ["lint", "test:guards:unit", "test:infra"]);
+    for (const f of ["scripts/infra-guards-lib.mjs", "scripts/infra-guards.test.mjs"])
+      assert.deepEqual(tasks([f]), ["lint", "test:guards:unit"], f);
   });
   it("docs・md・画像は lint だけ", () => {
     assert.deepEqual(tasks(["docs/specs/acceptance.md", "README.md", "docs/assets/brand/a.svg"]), [

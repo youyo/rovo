@@ -17,7 +17,7 @@ concurrency:
 #   patterns   … 公開のための点検
 #   build      … Worker のバンドル、infra のテスト、偽 GitHub のテスト、歯止めの検査
 #   e2e        … wrangler dev を使う E2E（gateway・dashboard）と件数の下限
-#   e2e-docker … Docker を使う E2E（計測だけ。テストが失敗しても緑）
+#   e2e-docker … Docker を使う E2E と件数の下限（計測だけ。テストが失敗しても緑）
 # 実ネットワークを使う test:e2e:net は流さない。
 # build・e2e・e2e-docker は upstream だけで動かす。下流は同じ ci.yml を取り込むので、付けないと下流に実行時間の費用が出る。
 jobs:
@@ -152,7 +152,7 @@ jobs:
   e2e-docker:
     if: github.repository == 'youyo/rovo'
     runs-on: ubuntu-latest
-    # job の時間切れは赤になるので、step の時間切れの合計（10 + 25 + 25 分）より長くして、step の側で先に切る
+    # job の時間切れは赤になるので、step の時間切れの合計（10 + 25 + 25 + 1 分）より長くして、step の側で先に切る
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,27 +197,35 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/e2e-docker"
           mise run test:e2e:full 2>&1 | tee "$RUNNER_TEMP/e2e-docker/test-e2e-full.log"
+      # テストが 1 件も走らなくても E2E の step は成功しうるので、合格した件数も見る
+      - id: counts
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: mise run test:counts:docker
       - name: 結果を残す
         if: ${{ !cancelled() }}
         env:
           INSTALL: ${{ steps.install.outcome }}
           DOCKER_E2E: ${{ steps.docker_e2e.outcome }}
           FULL_E2E: ${{ steps.full_e2e.outcome }}
+          COUNTS: ${{ steps.counts.outcome }}
         run: |
-          result="install=$INSTALL test:e2e:docker=$DOCKER_E2E test:e2e:full=$FULL_E2E"
+          result="install=$INSTALL test:e2e:docker=$DOCKER_E2E test:e2e:full=$FULL_E2E test:counts:docker=$COUNTS"
           echo "::notice title=e2e-docker-result::$result"
           {
             echo "### Docker の E2E（計測。失敗しても job は緑）"
             echo "- install: $INSTALL"
             echo "- test:e2e:docker: $DOCKER_E2E"
             echo "- test:e2e:full: $FULL_E2E"
+            echo "- test:counts:docker: $COUNTS"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$DOCKER_E2E" != success ] || [ "$FULL_E2E" != success ]; then
-            echo "::warning title=e2e-docker::Docker の E2E が通っていない（$result）"
+          if [ "$DOCKER_E2E" != success ] || [ "$FULL_E2E" != success ] || [ "$COUNTS" != success ]; then
+            echo "::warning title=e2e-docker::Docker の E2E が通っていないか、件数が足りない（$result）"
           fi
       # 秘密は入らない（この job は secrets を使わず、E2E は偽の値だけで動く）
       - name: 失敗した回の出力とログを残す
-        if: ${{ !cancelled() && (steps.docker_e2e.outcome == 'failure' || steps.full_e2e.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.docker_e2e.outcome == 'failure' || steps.full_e2e.outcome == 'failure' || steps.counts.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

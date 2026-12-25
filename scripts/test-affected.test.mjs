@@ -179,6 +179,26 @@ describe("planTests: scripts・plugin・infra・docs", () => {
     assert.deepEqual(tasks(["scripts/promote-state.test.mjs"]), ["lint", "test:promote-state"]);
     assert.deepEqual(tasks(["scripts/test-affected-lib.mjs"]), ["lint", "test:test-affected"]);
   });
+  it("歯止めの検査は、関数なら test:guards:unit、本物の pnpm を動かす部分なら test:guards", () => {
+    assert.deepEqual(tasks(["scripts/pnpm-guards-lib.mjs"]), [
+      "lint",
+      "test:guards:unit",
+      "test:guards",
+    ]);
+    assert.deepEqual(tasks(["scripts/pnpm-guards-lib.test.mjs"]), ["lint", "test:guards:unit"]);
+    assert.deepEqual(tasks(["scripts/pnpm-guards.test.mjs"]), ["lint", "test:guards"]);
+    assert.deepEqual(tasks(["scripts/fixtures/pnpm-guards/fake-registry.mjs"]), [
+      "lint",
+      "test:guards",
+    ]);
+    for (const f of [
+      "test-counts.mjs",
+      "test-counts-lib.mjs",
+      "test-counts.test.mjs",
+      "test-counts.json",
+    ])
+      assert.deepEqual(tasks([`scripts/${f}`]), ["lint", "test:guards:unit"], f);
+  });
   it("docs-check は lint の中で流れるので lint だけ", () => {
     assert.deepEqual(tasks(["scripts/docs-check-lib.mjs"]), ["lint"]);
   });
@@ -187,7 +207,12 @@ describe("planTests: scripts・plugin・infra・docs", () => {
     assert.deepEqual(tasks(["plugins/rovo-console/hooks/x.ts"]), ["lint", "test:plugin"]);
   });
   it("infra は test:infra", () => {
-    assert.deepEqual(tasks(["infra/main.tf"]), ["lint", "test:infra"]);
+    assert.deepEqual(tasks(["infra/outputs.tf"]), ["lint", "test:infra"]);
+  });
+  it("infra/main.tf は、prevent_destroy の静的な検査（test:guards:unit）も流す", () => {
+    assert.deepEqual(tasks(["infra/main.tf"]), ["lint", "test:guards:unit", "test:infra"]);
+    for (const f of ["scripts/infra-guards-lib.mjs", "scripts/infra-guards.test.mjs"])
+      assert.deepEqual(tasks([f]), ["lint", "test:guards:unit"], f);
   });
   it("docs・md・画像は lint だけ", () => {
     assert.deepEqual(tasks(["docs/specs/acceptance.md", "README.md", "docs/assets/brand/a.svg"]), [
@@ -209,6 +234,13 @@ describe("planTests: 安全側と合成", () => {
       ".github/workflows/ci.yml",
     ]) {
       assert.deepEqual(tasks([f]), ALL_TASKS, f);
+    }
+  });
+  it("pnpm の設定・lockfile・package.json の変更では、pnpm の歯止めの検査も流れる", () => {
+    for (const f of ["pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json"]) {
+      const t = tasks([f]);
+      assert.ok(t.includes("test:guards"), f);
+      assert.ok(t.includes("test:guards:unit"), f);
     }
   });
   it("全部のときの E2E は直列の順で、lint が先頭", () => {

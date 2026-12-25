@@ -186,7 +186,7 @@ AI Gateway の ID・KV の id・アーカイブのバケット名は Terraform �
 
 > rovo の `apps/*/wrangler.jsonc` に本番の値を書かないこと。特に `r2_buckets` は下流の設定にだけ置く。
 
-upstream 専用のワークフローは `github.repository == 'youyo/rovo'` のときだけ動くので、下流では何もせず自動で止まる（architecture の解析、`ci.yml` の公開のための点検 `patterns`。下流は account id などを持つのが正しく、コードを外部へ送らないため）。gitleaks（`ci.yml` の `secrets`、`mise run scan:gitleaks`）は下流でも動く。本物の秘密の検出は下流にも要るため。
+upstream 専用のワークフローと job は `github.repository == 'youyo/rovo'` のときだけ動くので、下流では何もせず自動で止まる（architecture の解析、`ci.yml` の公開のための点検 `patterns`。下流は account id などを持つのが正しく、コードを外部へ送らないため。`ci.yml` の `build`・`e2e`・`e2e-docker` も同じで、こちらは下流に実行時間の費用を出さないため）。下流の CI で動くのは `check` と `secrets`。gitleaks（`ci.yml` の `secrets`、`mise run scan:gitleaks`）は下流でも動く。本物の秘密の検出は下流にも要るため。
 
 **下流を GitHub Actions からデプロイするとき**は [deploy-ci.md](deploy-ci.md) を見る（トークンの分け方、state の資格情報、ワークフローの雛形 `deploy.example/deploy.workflow.yml`）。
 
@@ -548,7 +548,7 @@ gateway は、読み取り専用のダッシュボード（`apps/dashboard`。Vi
   - `/dashboard` と `/dashboard/api/*` は、Access を前に置いてもよい（設計からの推論で、実環境では未確認）（ブラウザで開くので Access のログインが挟まる）。ただし二重のログインになり、`dashboard_url` を開いたときの戻りも長くなる。実際の防御線は gateway の GitHub ログインと、リポジトリごとの閲覧の認可（閲覧者の GitHub トークンで見えるリポジトリだけ）で、Access は追加の層。`/dashboard/api/*` を Access で保護するなら、同じ Access のセッションがブラウザから `fetch` に付く構成（同一ホスト）にする。
   - `/mcp`・`/authorize`・`/oauth/*`・`/.well-known/*` は、ダッシュボードとは別の経路で、今までの扱い（8）のまま。
   - Portal に入れるのは MCP の URL だけでよい。（実環境では未確認）ダッシュボードを Portal の外に出す必要はない（Portal は MCP のゲートウェイで、ブラウザの SPA は経由しない）。
-- **Cloudflare の API トークンの権限**: 下の「Cloudflare の概要」。**AI Gateway Read** と **Account Analytics Read**（どちらも読み取り）。既存の環境は `terraform apply` が要る。`plan` でトークンが置き換え（`must be replaced`）になる場合だけ、`mise run deploy:secrets -- --rotate cloudflare-token` で値を入れ直す。`WORKER_NAMES`（Workers の集計の対象。`rovo.config.json` の `workerNames`）は `deploy:config` が入れる（5 の表）。
+- **Cloudflare の API トークンの権限**: 下の「Cloudflare の概要」。**AI Gateway Read** と **Account Analytics Read**（どちらも読み取り）。既存の環境は `terraform apply` が要る。トークンが置き換え（`must be replaced`）になる変更は `prevent_destroy` で `plan` が止まる。置き換えるときだけ infra/README.md の「意図して作り直す・消すとき」の手順を取り、`mise run deploy:secrets -- --rotate cloudflare-token` で値を入れ直す。`WORKER_NAMES`（Workers の集計の対象。`rovo.config.json` の `workerNames`）は `deploy:config` が入れる（5 の表）。
 - **書体の同梱**: 書体（IBM Plex Sans JP と JetBrains Mono）は npm の `@fontsource` から `dist` に同梱し、同一オリジンから配信する（外部の CDN は使わない。ブラウザから外部への要求は 0 件）。ライセンスは SIL Open Font License 1.1 で、全文は `/dashboard/assets/licenses/` に同梱する。woff2 だけ、キリル・ギリシャ・ベトナム語は同梱しない。再配布する下流も、この `licenses/` を消さないこと。
 - **読み取り専用と安全**: 状態を変える API は無い（ログアウトの `POST` を除く）。表示する出力の末尾は、agent と gateway で秘密をマスクしてから出す。マスクの限界は `SECURITY.md`。
 
@@ -557,6 +557,6 @@ gateway は、読み取り専用のダッシュボード（`apps/dashboard`。Vi
 ダッシュボードは、コンテナの稼働・Workers のリクエスト数・AI Gateway のリクエスト数と費用・Workers AI の neurons・クレジット残高を、gateway が **固定のクエリ**で読んで出す（`apps/gateway/src/dashboard/cloudflare.ts`。クライアントは `range=1h|24h|7d|month` しか選べない（既定は `month` = UTC の月初から今まで。予算の月と同じ））。読むのは GraphQL Analytics API（`containersMetricsAdaptiveGroups`・`workersInvocationsAdaptive`・`aiGatewayRequestsAdaptiveGroups`・`aiInferenceAdaptiveGroups`）と AI Gateway のクレジット残高（`GET /accounts/{account_id}/ai-gateway/billing/credit-balance`）。AI Gateway のログの prompt / body は読まない。結果は gateway のメモリに 45 秒（取得に失敗した項目があるときは 5 秒）共有キャッシュされる。
 
 - **トークンの権限が増えた**: secret の `CLOUDFLARE_API_TOKEN`（Terraform の `cloudflare_api_token.ai_gateway_read`）は、**AI Gateway Read** に加えて **Account Analytics Read**（Account / Account Analytics / Read）を持つ。どちらも読み取りだけ。名前（`...-gateway-ai-gateway-read`）とリソースのアドレスは変えていない（変えるとトークンが再作成されて値が変わるため）。権限グループが名前で見つからないときは `plan` が止まり、`account_analytics_read_permission_group_id` で ID を指定できる。
-- **既存の環境の更新手順**: (1) 取り込みのあと `terraform -chdir=infra apply`（`infra/` のトークンの権限が in-place で増える。**`plan` に `must be replaced` が出たときだけ**トークンの値が変わるので、`mise run deploy:secrets -- --rotate cloudflare-token` で入れ直す。in-place の更新なら値は同じで、secret の入れ直しは要らない）、(2) `mise run deploy:config`（`WORKER_NAMES` が gateway の vars に入る）、(3) `mise run deploy:gateway`。`terraform apply` までの間は、権限の無い項目が「取得できない」（`forbidden`）と表示されるだけで、画面と他の機能は動く。
+- **既存の環境の更新手順**: (1) 取り込みのあと `terraform -chdir=infra apply`（`infra/` のトークンの権限が in-place で増える。in-place の更新なら値は同じで、secret の入れ直しは要らない。**置き換え（`must be replaced`）になる変更は `prevent_destroy` で `plan` が止まる**。置き換えるときは infra/README.md の「意図して作り直す・消すとき」の手順を取り、`mise run deploy:secrets -- --rotate cloudflare-token` で値を入れ直す）、(2) `mise run deploy:config`（`WORKER_NAMES` が gateway の vars に入る）、(3) `mise run deploy:gateway`。`terraform apply` までの間は、権限の無い項目が「取得できない」（`forbidden`）と表示されるだけで、画面と他の機能は動く。
 - **新しい secret は無い**。account id・gateway id・Worker 名は既存の vars（`CLOUDFLARE_ACCOUNT_ID`・`AI_GATEWAY_ID`）と `WORKER_NAMES` から取る。account id を含む URL は応答に載せない。
 - **集計の範囲**: コンテナはアカウント全体（GraphQL のコンテナの項目はアプリケーション ID で絞るが、名前では絞れない）。AI Gateway は `AI_GATEWAY_ID`（Claude 用の Gateway）だけ。クレジット残高の単位は API のドキュメントに無く、USD として表示する。

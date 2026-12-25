@@ -1,0 +1,12 @@
+{
+  "unit": {
+    "test:unit:gateway": 2187,
+    "test:unit:agent": 1483,
+    "test:unit:web": 531,
+    "test:unit:dashboard": 796
+  },
+  "e2e": {
+    "test:e2e:gateway": 125,
+    "test:e2e:dashboard": 123
+  }
+}

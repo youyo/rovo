@@ -7,5 +7,13 @@ allowBuilds:
   workerd: true
   "@google/genai": false
   protobufjs: false
+# 依存の更新は自動でマージされ、人が中身を見ないので、次の 2 つを install で止める。
+# 効いていることは mise run test:guards が確かめる（この 2 つを消す・緩める設定を足すと落ちる）。
+# peer の版が合わない組は、警告で済ませずに失敗にする。見られるのは依存を解決し直すときだけなので、
+# lockfile に入ってしまった崩れは test:guards の pnpm peers check で見つける
+strictPeerDependencies: true
+# 公開から 3 日（分で書く）たっていない版は入れない。取り下げや乗っ取りに気づくまでの時間を置く。間接の依存と lockfile の中身にも効く。
+# 急いで上げるときは minimumReleaseAgeExclude に「名前@版」を 1 行に 1 つ書き、3 日を過ぎたら消す（名前だけや * だと、以後の版が待たずに入る）
+minimumReleaseAge: 4320
 patchedDependencies:
   '@earendil-works/pi-ai@1.10.0': patches/@earendil-works__pi-ai@1.10.0.patch

@@ -11,6 +11,11 @@ terraform = "1.15.8"
 # pnpm install の frozen-lockfile は install タスクで明示している
 WRANGLER_SEND_METRICS = "false"
 
+[vars]
+# vitest の結果を、画面の表示に加えて JSON でも書き出す（件数の下限 test:counts:* が読む）。
+# reporter を指定すると vitest の既定が外れるので、画面用の default と、GitHub Actions での注釈を明示する
+vitest_count = "--reporter=default ${GITHUB_ACTIONS:+--reporter=github-actions} --reporter=json --outputFile.json"
+
 [tasks.install]
 description = "依存パッケージをインストール"
 run = "pnpm install --frozen-lockfile"
@@ -56,7 +61,7 @@ run = "pnpm exec vitest run --config vitest.config.ts"
 [tasks."test:unit:dashboard"]
 description = "apps/dashboard（SPA）の Unit テスト（vitest + jsdom）。ビルドも workerd も使わない"
 dir = "apps/dashboard"
-run = "pnpm exec vitest run --config vitest.config.ts"
+run = ["rm -f ../../test-results/counts/test-unit-dashboard.json", "pnpm exec vitest run --config vitest.config.ts {{vars.vitest_count}}=../../test-results/counts/test-unit-dashboard.json"]
 
 [tasks."test:unit:dashboard-contract"]
 description = "packages/dashboard-contract の Unit テスト（ダッシュボードの DTO の zod スキーマと fixtures。見えないタスクの情報が入らない形・文字列の上限・URL の scheme を固定する。vitest。workerd は使わない）"
@@ -66,12 +71,12 @@ run = "pnpm exec vitest run --config vitest.config.ts"
 [tasks."test:unit:gateway"]
 description = "gateway の Unit テスト（vitest + workerd）"
 dir = "apps/gateway"
-run = "pnpm exec vitest run --config vitest.config.ts"
+run = ["rm -f ../../test-results/counts/test-unit-gateway.json", "pnpm exec vitest run --config vitest.config.ts {{vars.vitest_count}}=../../test-results/counts/test-unit-gateway.json"]
 
 [tasks."test:unit:agent"]
 description = "agent の Unit テスト（vitest + workerd。コンテナは使えないので SandboxPort は fake）"
 dir = "apps/agent"
-run = "pnpm exec vitest run --config vitest.config.ts"
+run = ["rm -f ../../test-results/counts/test-unit-agent.json", "pnpm exec vitest run --config vitest.config.ts {{vars.vitest_count}}=../../test-results/counts/test-unit-agent.json"]
 
 [tasks."test:unit:agent-git"]
 description = "agent の push 前の秘密の検査（apps/agent/src/secret-scan.ts）を、一時ディレクトリの本物の git で確かめるテスト（vitest の node 環境。workerd の pool では child_process が使えないので test:unit:agent とは別）。Docker も Cloudflare もネットワークも使わない"
@@ -81,7 +86,7 @@ run = "pnpm exec vitest run --config vitest.node.config.ts"
 [tasks."test:unit:web"]
 description = "web の Unit テスト（vitest + workerd。WebSearchSource / fetch / AI.run は fake。実アカウントは呼ばない）"
 dir = "apps/web"
-run = "pnpm exec vitest run --config vitest.config.ts"
+run = ["rm -f ../../test-results/counts/test-unit-web.json", "pnpm exec vitest run --config vitest.config.ts {{vars.vitest_count}}=../../test-results/counts/test-unit-web.json"]
 
 [tasks."test:deploy"]
 description = "デプロイスクリプト（scripts/deploy.sh）の自己確認。pnpm・openssl・terraform を偽物に差し替えるので wrangler も Cloudflare も呼ばない。ROVO_DEPLOY_DIR が未設定・設定ファイルが無いときに失敗し、wrangler を呼ばないこと、secrets が無いものだけを標準入力で入れることを確かめる"
@@ -123,9 +128,25 @@ run = "node --test scripts/pm-prepare.test.mjs"
 description = "commit の作者の静的な検査（scripts/commit-author.test.mjs）。@users.noreply.github.com は <数字>+<slug>[bot] の形だけで、代わりの作者は noreply.invalid であることを、apps・packages・scripts の全ソースで確かめる"
 run = "node --test scripts/commit-author.test.mjs"
 
+[tasks."test:guards:unit"]
+description = "歯止めの検査に使う純粋な関数（pnpm-workspace.yaml の設定の検査、テストの件数の判定）の Unit テスト。node:test。pnpm もネットワークも使わない"
+run = "node --test scripts/pnpm-guards-lib.test.mjs scripts/test-counts.test.mjs"
+
+[tasks."test:guards"]
+description = "pnpm の歯止め（strictPeerDependencies・minimumReleaseAge）が実際に効いているかの検査。本物の pnpm-workspace.yaml の設定を一時の workspace に置き、偽の registry（手元の HTTP。公開日は実行時刻から計算）と本物の pnpm で install して、失敗することと、設定を外すと成功することを確かめる。ネットワークは使わない"
+run = "node --test scripts/pnpm-guards.test.mjs"
+
+[tasks."test:counts:unit"]
+description = "Unit テストの件数の下限（scripts/test-counts.json）。test:unit の後に流す。直前の結果から合格した件数を数え、下回る・結果が無い・壊れているなら落ちる。数えた結果は消すので、もう一度数えるにはテストを流し直す"
+run = "node scripts/test-counts.mjs unit"
+
+[tasks."test:counts:e2e"]
+description = "E2E の件数の下限（scripts/test-counts.json）。test:e2e:gateway と test:e2e:dashboard の後に流す。数え方は test:counts:unit と同じ"
+run = "node scripts/test-counts.mjs e2e"
+
 [tasks."test:unit"]
-description = "Unit テスト（audit + models + web-format + dashboard + dashboard の成果物 + dashboard-contract + gateway + agent + agent の本物の git のテスト + web + デプロイスクリプト + 設定の生成器 + setup + github-app + byok + 依存キャッシュのスクリプト + 昇格の判断に渡す事実の収集スクリプト + pnpm / yarn の本体の用意スクリプト + test:affected の計画関数）"
-depends = ["test:unit:audit", "test:unit:models", "test:unit:web-format", "test:unit:dashboard", "test:dashboard:dist", "test:unit:dashboard-contract", "test:unit:gateway", "test:unit:agent", "test:unit:agent-git", "test:unit:web", "test:deploy", "test:deploy:config", "test:setup", "test:github-app", "test:byok", "test:deps-scripts", "test:promote-state", "test:scale-facts", "test:pm-prepare", "test:commit-author", "test:test-affected"]
+description = "Unit テスト（audit + models + web-format + dashboard + dashboard の成果物 + dashboard-contract + gateway + agent + agent の本物の git のテスト + web + デプロイスクリプト + 設定の生成器 + setup + github-app + byok + 依存キャッシュのスクリプト + 昇格の判断に渡す事実の収集スクリプト + pnpm / yarn の本体の用意スクリプト + test:affected の計画関数 + 歯止めの検査の関数）"
+depends = ["test:unit:audit", "test:unit:models", "test:unit:web-format", "test:unit:dashboard", "test:dashboard:dist", "test:unit:dashboard-contract", "test:unit:gateway", "test:unit:agent", "test:unit:agent-git", "test:unit:web", "test:deploy", "test:deploy:config", "test:setup", "test:github-app", "test:byok", "test:deps-scripts", "test:promote-state", "test:scale-facts", "test:pm-prepare", "test:commit-author", "test:test-affected", "test:guards:unit"]
 
 [tasks."test:infra"]
 description = "infra/ の Terraform のテスト（terraform test + mock_provider。Cloudflare の資格情報は要らず、アカウントにも触れない。provider の取得にネットワークが要る）"
@@ -135,7 +156,7 @@ run = ["terraform -chdir=infra init -backend=false -input=false", "terraform -ch
 description = "gateway の E2E（wrangler dev で実 Worker と偽 GitHub を起動し、MCP SDK Client から通しで検証）"
 depends = ["build:dashboard"]
 dir = "apps/gateway"
-run = "pnpm exec vitest run --config vitest.e2e.config.ts"
+run = ["rm -f ../../test-results/counts/test-e2e-gateway.json", "pnpm exec vitest run --config vitest.e2e.config.ts {{vars.vitest_count}}=../../test-results/counts/test-e2e-gateway.json"]
 
 [tasks."test:e2e:gateway:nologs"]
 description = "gateway の E2E（LOGS = R2 を外した構成。archive_skipped で fail-open になることを検証）。dev registry の取り違えを避けるため test:e2e:gateway の後に直列で走らせる"
@@ -152,7 +173,7 @@ run = "pnpm exec vitest run --config vitest.e2e-userids.config.ts"
 wait_for = ["test:e2e:gateway", "test:e2e:gateway:nologs"]
 
 [tasks."test:e2e:dashboard:install"]
-description = "dashboard の Playwright 用に Chromium を取得する（ローカルの初回だけダウンロードが走る。CI には置かない）"
+description = "dashboard の Playwright 用に Chromium を取得する（無いときだけダウンロードが走る。手元では初回だけ、CI の e2e の job では毎回）"
 dir = "apps/dashboard"
 run = "pnpm exec playwright install chromium"
 
@@ -160,7 +181,7 @@ run = "pnpm exec playwright install chromium"
 description = "dashboard のブラウザ E2E（Playwright + Chromium。wrangler dev + 偽 GitHub + 偽 agent を gateway の E2E と同じ仕組みで起動し、ビルド済みの dist を配信して実ブラウザで検証）。dev registry の取り違えを避けるため gateway 系の後に直列で走らせる。Docker は要らない"
 depends = ["build:dashboard", "test:e2e:dashboard:install"]
 dir = "apps/dashboard"
-run = "pnpm exec playwright test"
+run = ["rm -f ../../test-results/counts/test-e2e-dashboard.json", "PLAYWRIGHT_JSON_OUTPUT_FILE=../../test-results/counts/test-e2e-dashboard.json pnpm exec playwright test --reporter=list,json"]
 wait_for = ["test:e2e:gateway", "test:e2e:gateway:nologs", "test:e2e:gateway:userids"]
 
 [tasks."docs:screenshots"]
@@ -203,8 +224,8 @@ dir = "apps/agent"
 run = "pnpm exec vitest run --config vitest.e2e-net.config.ts"
 
 [tasks.test]
-description = "Unit + infra + 偽 GitHub + E2E（Docker 必須。実ネットワーク版 test:e2e:net は含まない）"
-depends = ["test:unit", "test:infra", "test:fake-github", "test:e2e"]
+description = "Unit + infra + 偽 GitHub + pnpm の歯止め + E2E（Docker 必須。実ネットワーク版 test:e2e:net は含まない）"
+depends = ["test:unit", "test:infra", "test:fake-github", "test:guards", "test:e2e"]
 
 [tasks."test:plugin"]
 description = "Claude Code のプラグイン（スキルの plugins/rovo・ペインの mod の plugins/rovo-console）のテストと検査。claude の CLI が要る（CI には無いことがある）ので test の依存には入れない。手元でプラグインを変えたときに実行する。plugins/rovo はスキルだけで hooks が無く plugin test は通らないので、validate だけ流す"

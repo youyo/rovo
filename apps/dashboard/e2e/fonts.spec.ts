@@ -43,7 +43,8 @@ test("(11) 書体は同梱のものが同一オリジンから読まれ、外部
   await page.route(
     (url) => url.hostname === "127.0.0.1" && url.pathname.endsWith(".woff2"),
     async (route) => {
-      const res = await route.fetch();
+      // 転送は追わずにブラウザへ返す（ここで追うと、外部ホストへの転送が net の記録に残らない）
+      const res = await route.fetch({ maxRedirects: 0 });
       const body = await res.body();
       fonts.push({
         url: route.request().url(),

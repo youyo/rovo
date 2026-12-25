@@ -75,10 +75,14 @@ test("(5) 自動更新を切ると取りに行かない。今すぐ更新では�
   net,
 }) => {
   await page.clock.install();
-  await loginAs(page, s.users.alice, taskPath(id("paused")));
-  await expect(page.locator("ol.steps li.step").first()).toBeVisible();
   const detail = new RegExp(`/dashboard/api/tasks/${id("paused")}$`);
   const events = new RegExp(`/dashboard/api/tasks/${id("paused")}/events$`);
+  let eventsDone = 0;
+  page.on("requestfinished", (req) => {
+    if (events.test(new URL(req.url()).pathname)) eventsDone++;
+  });
+  await loginAs(page, s.users.alice, taskPath(id("paused")));
+  await expect(page.locator("ol.steps li.step").first()).toBeVisible();
   const calls = () => apiCalls(net, detail) + apiCalls(net, events);
 
   // 入っている間は 5 秒ごとに取る
@@ -91,6 +95,8 @@ test("(5) 自動更新を切ると取りに行かない。今すぐ更新では�
   const toggle = page.getByRole("checkbox", { name: "自動で更新する" });
   await expect(toggle).toBeChecked();
   await toggle.uncheck();
+  // 切る瞬間に飛んでいる取得（詳細 → events の 1 組）は最後まで走る。終わる前に数えたり手順を足したりしない
+  await expect.poll(() => eventsDone).toBe(apiCalls(net, detail));
   const settled = calls();
   await page.clock.runFor(120_000);
   expect(calls(), "切ったあとに要求が出ている").toBe(settled);

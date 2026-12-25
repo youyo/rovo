@@ -38,15 +38,22 @@ test("(11) 書体は同梱のものが同一オリジンから読まれ、外部
   net,
 }, testInfo) => {
   const fonts: Woff[] = [];
-  page.on("response", async (res) => {
-    if (!res.url().endsWith(".woff2")) return;
-    const body = await res.body().catch(() => Buffer.alloc(0));
-    fonts.push({
-      url: res.url(),
-      bytes: body.length,
-      type: res.headers()["content-type"] ?? "",
-    });
-  });
+  // 本文はブラウザに渡す前に読んで数える。応答を受けた後に読むと、画面の移動で本文が捨てられて 0 バイトに見える
+  // （ログインの画面の書体は、ボタンを押した移動に追い越される）。外部ホストはここに当てず、net の記録と中断に任せる
+  await page.route(
+    (url) => url.hostname === "127.0.0.1" && url.pathname.endsWith(".woff2"),
+    async (route) => {
+      const res = await route.fetch();
+      const body = await res.body();
+      fonts.push({
+        url: route.request().url(),
+        bytes: body.length,
+        type: res.headers()["content-type"] ?? "",
+      });
+      // 移動で取り消された要求には渡せない。数えた後なので捨ててよい
+      await route.fulfill({ response: res, body }).catch(() => {});
+    },
+  );
 
   await loginAs(page, s.users.alice);
   await expect(rail(page, s.tasks.done as string)).toBeVisible();

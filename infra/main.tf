@@ -8,18 +8,35 @@ locals {
   script_names   = [var.worker_names.gateway, var.worker_names.agent, var.worker_names.web]
 }
 
+# ---- 作り直しと削除の禁止 -----------------------------------------------------
+# 下の 6 つは lifecycle の prevent_destroy = true で、作り直しと terraform destroy を plan の段階でエラーにする
+# （依存の自動更新のように、人が plan を読まずに apply する経路でも止まるようにするため）。
+#   - R2 のバケット 2 つ、KV、AI Gateway 2 つ: 作り直すと中身（アーカイブ・監査ログ・OAuth の状態・
+#     ゲートウェイのログと BYOK の設定）が失われ、戻せない
+#   - gateway の読み取り用トークン: 作り直すと値が変わる。apply も deploy も成功したまま、
+#     gateway だけが古い値を持ち続ける（deploy:secrets は入っている secret を上書きしない）
+# 資源のブロックごと消すと、この守りも一緒に消える。意図して作り直す・消す手順は README.md。
+
 # ---- R2 ---------------------------------------------------------------------
 
 # gateway の LOGS（終端になったタスクのコピー）。公開設定（r2.dev・カスタムドメイン）は作らないので非公開。
 resource "cloudflare_r2_bucket" "archive" {
   account_id = var.account_id
   name       = local.archive_bucket
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # 監査ログの Logpush の宛先。非公開。
 resource "cloudflare_r2_bucket" "audit" {
   account_id = var.account_id
   name       = local.audit_bucket
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "cloudflare_r2_bucket_lifecycle" "archive" {
@@ -62,6 +79,10 @@ resource "cloudflare_r2_bucket_lifecycle" "audit" {
 resource "cloudflare_workers_kv_namespace" "oauth" {
   account_id = var.account_id
   title      = "${var.name_prefix}-oauth"
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # ---- AI Gateway -------------------------------------------------------------
@@ -85,6 +106,10 @@ resource "cloudflare_ai_gateway" "this" {
   cache_invalidate_on_update = false
   rate_limiting_interval     = 0
   rate_limiting_limit        = 0
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # web 専用の AI Gateway。Web Search API（env.AI.websearch。既定の provider は linkup）は、Gateway に provider のキーが
@@ -106,6 +131,10 @@ resource "cloudflare_ai_gateway" "web" {
   cache_invalidate_on_update = false
   rate_limiting_interval     = 0
   rate_limiting_limit        = 0
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # ---- Logpush（監査ログ） ------------------------------------------------------
@@ -176,6 +205,8 @@ resource "cloudflare_api_token" "ai_gateway_read" {
   }]
 
   lifecycle {
+    prevent_destroy = true
+
     # 権限グループが名前で見つからない（名前が変わった・API の権限が足りない）まま、権限の欠けたトークンを作らない
     precondition {
       condition     = local.ai_gateway_read_permission_group_id != null

@@ -85,6 +85,25 @@ CI では、デプロイのジョブにも state 用の secret を渡すこと�
 
 **gateway の読み取り用トークンの値（`cloudflare_api_token.ai_gateway_read.value`）も、state に平文で残る**（Logpush 用トークンと同じ扱い）。**Logpush の宛先（`destination_conf`）には、R2 の S3 互換の鍵が含まれる。** access-key-id は Logpush 用トークンの id、secret-access-key はそのトークンの値の SHA-256。トークンの値（`cloudflare_api_token.logpush.value`）とあわせて、**state に平文で残る**。state は非公開の場所に置き、リポジトリにコミットしない。upstream の `.gitignore` は `infra/.terraform/` と `infra/*.tfstate*` を除外している。
 
+## 意図して作り直す・消すとき
+
+R2 のバケット 2 つ、KV、AI Gateway 2 つ、gateway の読み取り用トークンには `prevent_destroy = true` を付けてある（理由は `main.tf` の冒頭）。作り直しを含む plan は `Instance cannot be destroyed` で失敗する（`terraform destroy` も同じ）。止まらない削除もある（この節の最後）。作り直すときは、次の順で行う。
+
+1. 先に、対象の資源の `prevent_destroy = true` の行を外す変更を入れる。下流は upstream のファイルを書き換えないので、代わりに `infra/` に新しいファイル（例: `allow_destroy_override.tf`）を足し、外す資源だけを書く。`precondition` はそのまま残る。
+
+   ```hcl
+   resource "cloudflare_api_token" "ai_gateway_read" {
+     lifecycle {
+       prevent_destroy = false
+     }
+   }
+   ```
+
+2. 残したい中身は退避し、`terraform plan` で消えるものを確かめてから `apply` する。
+3. 終わったら元に戻す（行を戻す。override のファイルは消す）。
+
+**この守りで止まらないもの**: 資源のブロックごと消す変更と、`moved` ブロックを書かずに資源のアドレス（名前）を変える変更は、plan が通って削除される。`infra/` の差分でこの 2 つを見たら、apply の前に plan を読む。
+
 ## 下流のファイルの置き方
 
 下流（private リポジトリ）は、rovo を upstream として merge し、`infra/` の中に**新しいファイルを足す**だけで使う。upstream のファイルは書き換えない。
@@ -97,7 +116,7 @@ CI では、デプロイのジョブにも state 用の secret を渡すこと�
 - **R2 のライフサイクル**: アーカイブ 90 日、監査 365 日で削除（変数 `archive_retention_days` / `audit_retention_days`。1 以上の整数）。対象はバケット全体（prefix なし）。Cloudflare の API は秒で受けるので、日数 × 86400 を渡している。
 - **AI Gateway**: 認証あり（BYOK の前提。agent と web は `AI` バインディングと `AI_GATEWAY_ID` だけで呼び、バインディングからの呼び出しは認証済みとして扱われるので、gateway token は要らない）、Require provider credentials（`byok_only`。BYOK のキーが無いときに Unified Billing〔Cloudflare のクレジット〕へ流さず、400 で止める）、ログ収集あり（`ai_gateway_collect_logs`。誰がいくら使ったかの集計に使う）、ログ分類なし（`ai_gateway_log_classification`。有効にすると User Insights のタスクとモデルの分析が出るが、Cloudflare が保存されたプロンプトと応答〔対象リポジトリのコードを含む〕を分類する。ログ収集が前提。Beta。User Insights は追加費用なしとされているが、ログ分類個別の料金は明記されていない）、キャッシュなし（TTL 0。モデルの応答を使い回さない）、レート制限なし（0 = 無効）。**web 専用の Gateway（`<name_prefix>-web-gateway`）を分ける理由**: Web Search API は、Gateway に provider のキーが無いとクレジットで払う。byok_only の Gateway では `web_search_byok_not_configured`（400）で断られ、`web_search` が必ず失敗する。そのため web 専用の Gateway だけ byok_only を付けない（ほかの設定は同じ。Claude 用の Gateway は byok_only のまま）。既存のデプロイは `terraform apply` で Gateway が増える（既存の Gateway は変わらない）。そのあと `mise run deploy:config` と web のデプロイで web の `AI_GATEWAY_ID` を切り替える。費用の上限は Gateway 側ではなく、gateway の `MONTHLY_BUDGET_USD` / `TASK_BUDGET_USD` が担う。費用の上限を Gateway 側にも持ちたい場合は、AI Gateway の画面で spend limits を足す。
 - **Logpush のフィールド**: `Event`, `EventTimestampMs`, `Exceptions`, `Logs`, `Outcome`, `ScriptName`（監査行は `Logs` に入る。API がアルファベット順に並べ替えるので、その順で書く）。時刻は RFC 3339。宛先のパスは `workers_trace_events/{DATE}/`。
-- **gateway の読み取り用トークン**: 権限は「AI Gateway Read」と「Account Analytics Read」（どちらも scope は `com.cloudflare.api.account`。読み取りだけ）。名前は `...-ai-gateway-read` のままだが、後者はダッシュボードの Cloudflare の概要（GraphQL Analytics API。M9）用に足した（名前を変えると再作成されて値が変わるので変えない）。権限グループは名前の完全一致で検索し、見つからなければ resource の precondition で plan が止まる。名前が変わったときは `ai_gateway_read_permission_group_id` / `account_analytics_read_permission_group_id` で ID を指定する。既存の環境は `terraform apply` で権限が in-place で増える（`plan` が `must be replaced` と出たときだけ、値が変わるので `--rotate cloudflare-token`）。resources はアカウント単位 `com.cloudflare.api.account.<account_id>` = `*`（実アカウントの権限グループの scope に合わせた形）。TTL は付けない（期限切れで BYOK の判定が黙って止まるのを避ける。ローテーションは `terraform apply -replace=cloudflare_api_token.ai_gateway_read` のあと `mise run deploy:secrets -- --rotate cloudflare-token`）。
+- **gateway の読み取り用トークン**: 権限は「AI Gateway Read」と「Account Analytics Read」（どちらも scope は `com.cloudflare.api.account`。読み取りだけ）。名前は `...-ai-gateway-read` のままだが、後者はダッシュボードの Cloudflare の概要（GraphQL Analytics API。M9）用に足した（名前を変えると再作成されて値が変わるので変えない）。権限グループは名前の完全一致で検索し、見つからなければ resource の precondition で plan が止まる。名前が変わったときは `ai_gateway_read_permission_group_id` / `account_analytics_read_permission_group_id` で ID を指定する。既存の環境は `terraform apply` で権限が in-place で増える（値は変わらない。置き換えになる変更は `prevent_destroy` で `plan` が止まる）。resources はアカウント単位 `com.cloudflare.api.account.<account_id>` = `*`（実アカウントの権限グループの scope に合わせた形）。TTL は付けない（期限切れで BYOK の判定が黙って止まるのを避ける。ローテーションは、上の「意図して作り直す・消すとき」で `prevent_destroy` を外してから `terraform apply -replace=cloudflare_api_token.ai_gateway_read`、そのあと `mise run deploy:secrets -- --rotate cloudflare-token`）。
 - **Worker の名前**: `worker_names`（既定 `rovo-gateway` / `rovo-agent` / `rovo-web`）。各 wrangler 設定の `name` と一致させる。名前を変えたときは、この変数も変える（合わないと、そのログは送られない）。
 
 ## Cloudflare のドキュメントで確かめたこと

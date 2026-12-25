@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { writeDevVars } from "./dev-vars";
 import { acquireLock } from "./docker-lock";
 import { e2eLog } from "./e2e-log";
+import { writeLocalConfig } from "./local-config";
 
 export const AGENT_DIR = join(import.meta.dirname, "..", "..");
 export const REPO_ROOT = join(AGENT_DIR, "..", "..");
@@ -209,12 +210,15 @@ async function startLocked(
   const inspectorPort = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const bin = join(AGENT_DIR, "node_modules", "wrangler", "bin", "wrangler.js");
+  // --local は先頭の Worker にしか効かない。2 つ目以降は、遠隔のバインディングを外した設定を起動中だけ置いて渡す（local-config.ts）
+  const [primary, ...others] = opts.configs;
+  const localConfigs = others.map((c) => writeLocalConfig(join(REPO_ROOT, c)));
   const args = [
     bin,
     "dev",
     // 遠隔のバインディング（AI）を切る。E2E は偽のサーバーだけを使い、付けないと起動に Cloudflare の認証が要る（CI には無い）
     "--local",
-    ...opts.configs.flatMap((c) => ["-c", c]),
+    ...[primary ?? "", ...localConfigs.map((c) => c.path)].flatMap((c) => ["-c", c]),
     "--ip",
     "127.0.0.1",
     "--port",
@@ -231,11 +235,12 @@ async function startLocked(
   const restores = Object.entries(opts.configVars ?? {}).map(([config, vars]) =>
     writeDevVars(join(REPO_ROOT, dirname(config), ".dev.vars"), vars),
   );
-  const restoreDevVars = () => {
-    process.off("exit", restoreDevVars);
+  const restoreFiles = () => {
+    process.off("exit", restoreFiles);
     for (const r of restores) r();
+    for (const c of localConfigs) c.remove();
   };
-  process.on("exit", restoreDevVars);
+  process.on("exit", restoreFiles);
   const containersBefore = listAgentContainers();
   // wrangler の出力は、テストを流した場所の外（$TMPDIR/rovo-e2e-logs/…）に保存する。失敗の調査はこのファイルを読む
   const wranglerLog = e2eLog().wranglerLog(
@@ -284,7 +289,7 @@ async function startLocked(
   };
   const stopAndClean = async () => {
     await e2eLog().timed("wrangler stop", stop);
-    restoreDevVars();
+    restoreFiles();
     // wrangler はプロキシのサイドカーを残すことがある。この起動中に増えた分だけ片付ける（既存の開発セッションは触らない）
     removeNewContainers(containersBefore);
     releaseLock();
@@ -297,7 +302,7 @@ async function startLocked(
     if (child.exitCode !== null) {
       if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL"); // 子孫が残っていれば止める
       forget();
-      restoreDevVars();
+      restoreFiles();
       throw new Error(
         `wrangler dev が終了しました (code=${child.exitCode})。ログ: ${wranglerLog.path}\n${logs.join("")}`,
       );

@@ -10,6 +10,8 @@ dist/
 *.log
 .DS_Store
 .dev.vars.rovo-e2e-backup
+# 複数の Worker を起動する E2E が、起動中だけ置く wrangler の設定（apps/agent/test/support/local-config.ts）
+wrangler.rovo-e2e-generated.json
 .claude/*
 !.claude/settings.json
 

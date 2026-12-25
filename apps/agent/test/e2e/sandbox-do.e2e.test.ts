@@ -694,10 +694,12 @@ describe("exec", () => {
   it("出力は上限で末尾だけ残し、truncated を立てる", async () => {
     const c = client("output");
     await c.ensureReady(specFor("output"));
-    const r = await c.exec(["bash", "-c", "seq 1 200000"], { maxOutputBytes: 1024 });
+    // 約 19 MB。手元と CI の Docker（workerd と moby）は、読み始める前にプロセスが終わり、残った出力が moby のバッファ（約 1 MB）に
+    // 入り切らないと止まる（1.2〜1.3 MB 前後）。読まれるまでプロセスが終われない量にして、上限の働きだけを確かめる
+    const r = await c.exec(["bash", "-c", "seq 1 2000000"], { maxOutputBytes: 1024 });
     expect(r.truncated).toBe(true);
     expect(r.stdout.length).toBeLessThanOrEqual(1024);
-    expect(r.stdout.trim().endsWith("200000")).toBe(true);
+    expect(r.stdout.trim().endsWith("\n2000000")).toBe(true);
   });
 
   it("資格情報らしき文字列はマスクされる", async () => {

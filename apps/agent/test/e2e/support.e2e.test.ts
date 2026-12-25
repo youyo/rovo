@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { experimental_readRawConfig } from "wrangler";
 import { DEV_VARS_BACKUP_SUFFIX, recoverDevVars, writeDevVars } from "../support/dev-vars";
 import { acquireLock } from "../support/docker-lock";
 import { createE2eLog } from "../support/e2e-log";
+import { writeLocalConfig } from "../support/local-config";
 
 // E2E の起動補助（Docker は使わない）。異常終了の後始末とロックの奪取を確かめる。
 const dirs: string[] = [];
@@ -62,6 +64,40 @@ describe(".dev.vars の退避と復元", () => {
     writeFileSync(file, "MINE=1\n");
     recoverDevVars(file);
     expect(readFileSync(file, "utf8")).toBe("MINE=1\n");
+  });
+});
+
+describe("遠隔のバインディングを外した設定", () => {
+  const raw = (config: string) =>
+    experimental_readRawConfig({ config }).rawConfig as Record<string, unknown>;
+
+  it.each(["agent", "web"])("apps/%s の本番の設定から ai だけを外したものになる", (app) => {
+    const source = join(import.meta.dirname, "..", "..", "..", app, "wrangler.jsonc");
+    const before = readFileSync(source, "utf8");
+    const { ai, ...rest } = raw(source);
+    expect(ai).toEqual({ binding: "AI" }); // 本番の設定には ai がある（無くなったら、この仕組みは要らない）
+    const generated = writeLocalConfig(source);
+    try {
+      // main・dockerfile・.dev.vars は設定ファイルからの相対で決まるので、同じフォルダに置く
+      expect(dirname(generated.path)).toBe(dirname(source));
+      expect(raw(generated.path)).toEqual(rest);
+    } finally {
+      generated.remove();
+    }
+    generated.remove(); // 冪等
+    expect(existsSync(generated.path)).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe(before);
+  });
+
+  it("前回が異常終了して残した設定は使わず、作り直す", () => {
+    const source = join(tmp(), "wrangler.jsonc");
+    writeFileSync(source, '{ "name": "old", "ai": { "binding": "AI" } }');
+    writeLocalConfig(source); // 消さずに「落ちた」
+    writeFileSync(source, '{ "name": "new", "ai": { "binding": "AI" } }');
+    const generated = writeLocalConfig(source);
+    expect(raw(generated.path)).toEqual({ name: "new" });
+    generated.remove();
+    expect(existsSync(generated.path)).toBe(false);
   });
 });
 

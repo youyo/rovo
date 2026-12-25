@@ -212,6 +212,8 @@ async function startLocked(
   const args = [
     bin,
     "dev",
+    // 遠隔のバインディング（AI）を切る。E2E は偽のサーバーだけを使い、付けないと起動に Cloudflare の認証が要る（CI には無い）
+    "--local",
     ...opts.configs.flatMap((c) => ["-c", c]),
     "--ip",
     "127.0.0.1",

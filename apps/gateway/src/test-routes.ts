@@ -209,10 +209,11 @@ export function registerTestRoutes(app: Hono<{ Bindings: Env }>) {
     return c.json(await sweepBranchCleanup(c.env, Date.now()));
   });
 
-  // 索引（DirectoryDO）の 1 タスクの行。無ければ row: null
-  app.post("/__test/directory/task", async (c) => {
+  // 索引（DirectoryDO）の 1 タスクの行。無ければ row: null。
+  // E2E が待ちの間に何度も読むので GET にする（wrangler dev の中継は、内部の接続が切れたとき GET/HEAD だけをやり直す）
+  app.get("/__test/directory/task", async (c) => {
     if (c.env.ENVIRONMENT !== "test") return c.notFound();
-    const id = await taskIdOf(c.req);
+    const id = validTaskId(c.req.query("task_id"));
     if (!id) return c.json({ error: "task_id is required" }, 400);
     return c.json({ row: await c.env.DIRECTORY_DO.getByName(DIRECTORY_NAME).testGetTask(id) });
   });
@@ -314,9 +315,11 @@ export function registerTestRoutes(app: Hono<{ Bindings: Env }>) {
 
 async function taskIdOf(req: { json(): Promise<unknown> }): Promise<string | undefined> {
   const body = (await req.json().catch(() => ({}))) as { task_id?: unknown };
-  return typeof body.task_id === "string" && TASK_ID_RE.test(body.task_id)
-    ? body.task_id
-    : undefined;
+  return validTaskId(body.task_id);
+}
+
+function validTaskId(value: unknown): string | undefined {
+  return typeof value === "string" && TASK_ID_RE.test(value) ? value : undefined;
 }
 
 /** AgentDO の台本設定 RPC（apps/agent の AgentDO.setScript。ENVIRONMENT=test のときだけ動く）。 */

@@ -111,11 +111,7 @@ export async function archivedObjects(
 
 /** 索引（DirectoryDO）の 1 タスクの行。無ければ null（ENVIRONMENT=test のときだけある /__test/directory/task）。 */
 export async function directoryRow(taskId: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${baseUrl}/__test/directory/task`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ task_id: taskId }),
-  });
+  const res = await fetch(`${baseUrl}/__test/directory/task?task_id=${encodeURIComponent(taskId)}`);
   if (!res.ok) throw new Error(`/__test/directory/task failed: ${res.status}`);
   return ((await res.json()) as { row: Record<string, unknown> | null }).row;
 }

@@ -58,7 +58,12 @@ interface Shim {
 function shimRead(
   fake: FakeContainer,
   chunks: Iterable<Chunk>,
-  opts: { size?: number; keepOpen?: boolean } = {},
+  opts: {
+    size?: number;
+    keepOpen?: boolean;
+    /** stdout の読み取りが打ち切られた後、stderr に何も届かず、閉じもしない */
+    silentAfterCancel?: boolean;
+  } = {},
 ): Shim {
   const shim: Shim = { delivered: 0, kills: 0, crash: () => {} };
   fake.handler = (argv) => {
@@ -85,7 +90,9 @@ function shimRead(
       }
       if (opts.keepOpen) return;
       await Promise.all([writers.stdout.close(), writers.stderr.close()]);
-    })().catch((e) => shim.crash(e));
+    })().catch((e) => {
+      if (!opts.silentAfterCancel) shim.crash(e);
+    });
     return {
       stdin: null,
       stdout: pipes.stdout.readable,
@@ -179,6 +186,28 @@ describe("SandboxDO: readFile の大きさの上限", () => {
       expect(await settled(inst.readFile(PATH))).toBe("next");
     });
   });
+
+  it.each([
+    ["打ち切ると stderr もエラーになる", false],
+    ["打ち切っても stderr に何も届かず、閉じない", true],
+  ])(
+    "制御の枠より先に上限を超えても、待ち続けずに too large にする（%s）",
+    async (label, silent) => {
+      await withReady(`limit-first-${label}`, async (inst, fake) => {
+        const chunks = (function* (): Generator<Chunk> {
+          yield* fill(4 * MAX_FILE_BYTES);
+          yield err(OK);
+          yield err(OK);
+        })();
+        const shim = shimRead(fake, chunks, { size: 10, silentAfterCancel: silent });
+        await expect(settled(inst.readFile(PATH))).rejects.toThrow(`file is too large: ${PATH}`);
+        expect(shim.delivered).toBeLessThanOrEqual(MAX_FILE_BYTES + 2 * CHUNK);
+        expect(shim.kills).toBe(1);
+        shimRead(fake, [out("next"), err(OK), err(OK)]);
+        expect(await settled(inst.readFile(PATH))).toBe("next");
+      });
+    },
+  );
 });
 
 describe("SandboxDO: readFile の失敗", () => {

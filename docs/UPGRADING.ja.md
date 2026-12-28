@@ -2,6 +2,12 @@
 
 動いている rovo を更新する運用者向けの注意。デプロイの全体の手順は [deploy.md](deploy.md)、英語版は [UPGRADING.md](UPGRADING.md)。
 
+## agents 0.38 と pi-durable 1.11（依存の更新）
+
+この更新で、agent の Worker の `agents` は 0.37.1 から 0.38.1 に、`@earendil-works/pi-ai` / `pi-durable`（と chord・pi-schema）は 1.10.0 から 1.11.0 になる。gateway と web の Worker の `agents` も 0.38.1 になる。pi-ai 1.11.0 の gateway カタログに `openai/gpt-6.3-astra` が載ったので（決裁 07）、それを足していたパッチは外した（`patches/` と `pnpm-workspace.yaml` の `patchedDependencies` は消えた）。pi-ai 1.12.0 はまだ使わない。`agents` 0.38.1 は `~1.11.0` を要求し、1.12.0 は 2026-12-25 公開で `minimumReleaseAge`（3 日）の中にある。
+
+状態の移行の検査（`mise run test:guards:upgrade`）は、直前の版が作った回答待ち・完了の agent の状態を、この版で開けることを確かめる。
+
 ## agents 0.37 と pi-durable 1.10（依存の更新）
 
 この更新で、agent の Worker の `agents` は 0.36.0 から 0.37.1 に、`@earendil-works/pi-ai` / `pi-durable`（と chord・pi-schema）は 1.9.1 から 1.10.0 になる。gateway と web の Worker の `agents` も 0.37.1 になる。`openai/gpt-6.3-astra` を gateway カタログに足すパッチ（決裁 07）は、pi-ai 1.10.0 の gateway カタログにもまだ載っていないので、1.10.0 用に作り直した（`patches/README.md`）。

@@ -52,8 +52,7 @@ export const MODEL_CATALOG: Readonly<Record<string, CatalogRef>> = {
   "openai/gpt-6-astra": gw("gpt-6-astra"),
   "openai/gpt-6.2-astra": gw("gpt-6.2-astra"),
   "openai/gpt-6.1-terra": gw("gpt-6.1-terra"),
-  // 決裁 07: pi-ai 1.10.0 の gateway カタログには無く、pnpm の patchedDependencies（patches/。説明は patches/README.md）で
-  // 1 項目を足している（単価は pi-ai 1.10.0 の openai.json の値）。カタログの例外はこの 1 モデルに限る（前例にしない）
+  // 決裁 07: pi-ai 1.11.0 の gateway カタログに載った（以前はパッチで足していた。単価は上流の値）
   "openai/gpt-6.3-astra": gw("gpt-6.3-astra"),
   // Workers AI（D10b）。Workers の無料プランでも使えるものだけ（kimi-k2.7-code・glm-5.x・deepseek-v4 は有料プラン専用なので入れない）。
   // nemotron-3-120b-a12b は pi-ai 1.7.0 でカタログから消えたので外した。
@@ -121,7 +120,7 @@ export function rovoModelIdOf(id: string): string | undefined {
 
 /**
  * 既定のモデルを決める固定の順序（D10b）。Anthropic → gpt-oss-120b → 残りの Workers AI → OpenAI。
- * 許可リストの全モデルが載るわけではない。pi-ai 1.8.0 で足した gpt-6.2-sol・gpt-6.2-astra・gpt-6.1-terra と、パッチで足した
+ * 許可リストの全モデルが載るわけではない。pi-ai 1.8.0 で足した gpt-6.2-sol・gpt-6.2-astra・gpt-6.1-terra と、
  * gpt-6.3-astra（決裁 07）は載せない
  * （model で指定すれば選べ、AGENT_MODEL に書けばそれが既定になる。AGENT_MODEL が使えないときの代わりの候補には選ばれない）。
  * claude-fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。

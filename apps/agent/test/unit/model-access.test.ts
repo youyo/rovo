@@ -153,10 +153,8 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
     }, 30_000);
   }
 
-  // 決裁 07: gpt-6.3-astra は pi-ai 1.10.0 の gateway カタログに無く、patches/ のパッチ（pnpm の patchedDependencies）で
-  // 1 項目を足している（出典は pi-ai 1.10.0 の openai.json。patches/README.md）。agents の createAI はこのカタログで /run の
-  // カタログの id を決めるので、パッチが当たっていないと registry に無い素のモデルになり、provider-native に落ちる（または解決できない）。
-  // 上流の gateway カタログに載った版に上げたら、パッチを消す（この試験はそのまま通るはず）
+  // 決裁 07: gpt-6.3-astra は pi-ai 1.11.0 の gateway カタログに載っている（以前はパッチで足していた）。agents の createAI は
+  // このカタログで /run のカタログの id を決めるので、載っていないと registry に無い素のモデルになり、provider-native に落ちる（または解決できない）。
   it("openai/gpt-6.3-astra: /run（binding の run）に model openai/gpt-6.3-astra・openaiEndpoint /v1/responses で届き、provider-native に落ちない", async () => {
     const id = "openai/gpt-6.3-astra";
     const { binding, calls, gatewayCalls } = fakeAI(failing);
@@ -166,7 +164,7 @@ describe("G1: 許可リストのすべてのモデルが createAI で解決で�
       id: "openai/gpt-6.3-astra",
       provider: "cloudflare",
       api: "openai-responses",
-      contextWindow: 272_000,
+      contextWindow: 1_050_000,
       maxTokens: 128_000,
     });
     await access.provider.streamSimple(model, context(), { maxTokens: 10 }).result();

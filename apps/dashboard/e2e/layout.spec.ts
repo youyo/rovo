@@ -24,8 +24,12 @@ type Box = { y: number; height: number };
  * 複数の要素の位置を同じ瞬間に測る。別々に測ると、間に届いた応答で並びが動いたとき、
  * 動く前と後の位置を比べてしまう
  */
-const boxesAtOnce = (page: Page, selectors: string[]): Promise<Box[]> =>
-  page.evaluate(
+const boxesAtOnce = async (page: Page, selectors: string[]): Promise<Box[]> => {
+  // 位置は見えない要素でも取れるので、見えていることは別に確かめる（box と同じ）
+  for (const selector of selectors) {
+    await page.locator(selector).first().waitFor({ state: "visible" });
+  }
+  return page.evaluate(
     (list) =>
       list.map((selector) => {
         const el = document.querySelector(selector);
@@ -35,6 +39,7 @@ const boxesAtOnce = (page: Page, selectors: string[]): Promise<Box[]> =>
       }),
     selectors,
   );
+};
 
 /** 台本のイベントの取り込みは非同期なので、手順が揃うまで開き直す */
 async function waitSteps(page: Page) {

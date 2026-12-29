@@ -79,7 +79,7 @@ describe("許可リストとカタログ", () => {
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-sol"]).toBe("gpt-6.2-sol");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.2-astra"]).toBe("gpt-6.2-astra");
     expect(MODEL_CATALOG_IDS["openai/gpt-6.1-terra"]).toBe("gpt-6.1-terra");
-    // gpt-6.3-astra は gateway カタログ（パッチで足した項目。決裁 07）から取る
+    // gpt-6.3-astra は gateway カタログ（pi-ai 1.11.0 の上流の項目。決裁 07）から取る
     expect(MODEL_CATALOG["openai/gpt-6.3-astra"]).toEqual({
       source: "cloudflare-ai-gateway",
       catalogId: "gpt-6.3-astra",
@@ -233,7 +233,7 @@ describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。
       { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
       { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 },
     ],
-    // gpt-6.3-astra（決裁 07）: 単価は pi-ai 1.10.0 の openai.json の値を、patches/ のパッチで gateway カタログに写したもの
+    // gpt-6.3-astra（決裁 07）: pi-ai 1.11.0 の gateway カタログに載った（単価は上流の値）
     [
       "openai/gpt-6.3-astra",
       { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
@@ -315,14 +315,11 @@ describe("pi-ai 1.8 で足したモデルの単価（カタログから取る。
 });
 
 /**
- * gpt-6.3-astra（決裁 07）: pi-ai 1.10.0 の gateway カタログ（providers/data/cloudflare-ai-gateway.json）には無いので、
- * pnpm の patchedDependencies（patches/@earendil-works__pi-ai@1.10.0.patch。説明は patches/README.md）で 1 項目を足している。
- * - 形（api・provider・baseUrl・compat・input・inputLimits・type）は同じファイルの gpt-6.2-astra を写した
- * - 単価・tier・maxTokens・thinkingLevelMap は pi-ai 1.10.0 の providers/data/openai.json の gpt-6.3-astra を写した。contextWindow は 272000
- * パッチが当たっていない pi-ai（版を上げてパッチが外れた・install でパッチが飛んだ）では、この試験と「許可リストの全 id がカタログに
- * cost 付きで存在する」が落ちる。上流の gateway カタログに載った版に上げたら、パッチを消し、この試験の値を上流の値と照らす。
+ * gpt-6.3-astra（決裁 07）: pi-ai 1.11.0 の gateway カタログ（providers/data/cloudflare-ai-gateway.json）に載った。
+ * 以前は pnpm の patchedDependencies で 1 項目を足していたが、上流に載ったのでパッチは外した。
+ * pi-ai を下げたり、この項目が上流から消えたりすると、この試験が落ちる。
  */
-describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（決裁 07）", () => {
+describe("gpt-6.3-astra: 上流の gateway カタログの項目（決裁 07）", () => {
   const entry = (
     CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, Record<string, unknown>>
   )["gpt-6.3-astra"];
@@ -330,14 +327,14 @@ describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（�
     CLOUDFLARE_AI_GATEWAY_MODELS as unknown as Record<string, Record<string, unknown>>
   )["gpt-6.2-astra"];
 
-  it("gateway カタログに項目がある（パッチが当たっている）", () => {
+  it("gateway カタログに項目がある（pi-ai 1.11.0 の上流）", () => {
     expect(
       entry,
-      "gpt-6.3-astra が gateway カタログに無い。patches/ のパッチが当たっていない",
+      "gpt-6.3-astra が gateway カタログに無い。pi-ai を下げたか、上流から消えた",
     ).toBeDefined();
   });
 
-  it("単価・tier・contextWindow・maxTokens・thinkingLevelMap は pi-ai 1.10.0 の openai.json の値", () => {
+  it("単価・tier・contextWindow・maxTokens・thinkingLevelMap は pi-ai 1.11.0 の上流の値", () => {
     expect(entry).toMatchObject({
       id: "gpt-6.3-astra",
       name: "GPT-6.3 Astra",
@@ -351,7 +348,7 @@ describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（�
           { inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
         ],
       },
-      contextWindow: 272_000,
+      contextWindow: 1_050_000,
       maxTokens: 128_000,
       thinkingLevelMap: {
         off: null,
@@ -380,13 +377,13 @@ describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（�
     expect(Object.keys(entry ?? {}).sort()).toEqual(Object.keys(astra62 ?? {}).sort());
   });
 
-  it("modelInfo（models_list・見積もりの単価）はパッチの値。ログでの確定は他の gateway カタログのモデルと同じ", () => {
+  it("modelInfo（models_list・見積もりの単価）は上流の値。ログでの確定は他の gateway カタログのモデルと同じ", () => {
     expect(modelInfo("openai/gpt-6.3-astra")).toMatchObject({
       id: "openai/gpt-6.3-astra",
       source: "cloudflare-ai-gateway",
       provider: "openai",
       api: "openai-responses",
-      contextWindow: 272_000,
+      contextWindow: 1_050_000,
       reasoning: true,
       toolCalling: true,
       gatewayLogCostTrusted: true,
@@ -395,7 +392,7 @@ describe("gpt-6.3-astra: パッチで足した gateway カタログの項目（�
     expect(priceOverrideFor("openai/gpt-6.3-astra")).toBeUndefined();
   });
 
-  it("パッチの元にした gpt-6.2-astra は元の値のまま。6.3 の項目は 1 つだけ", () => {
+  it("gpt-6.2-astra は変わらない。6.3 の項目は 1 つだけ", () => {
     expect(astra62).toMatchObject({
       id: "gpt-6.2-astra",
       name: "GPT-6.2 Astra",
@@ -814,7 +811,7 @@ describe("既定のモデルの順序（D10b）", () => {
       "openai/gpt-6-astra",
     ]);
     // fable-5-2 は本番で実機を確かめたので、fable-5-1 の直前に入れた。GPT の 3 つ（6.2-sol・6.2-astra・6.1-terra）は入れない
-    // gpt-6.3-astra も入れない（決裁 07。パッチで足したモデル）。Gemini 4 の 3 つも入れない（決裁 04。実機の任務で確かめるまで）
+    // gpt-6.3-astra も入れない（決裁 07）。Gemini 4 の 3 つも入れない（決裁 04。実機の任務で確かめるまで）
     const notInOrder = [
       "openai/gpt-6.2-sol",
       "openai/gpt-6.2-astra",

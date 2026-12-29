@@ -15,5 +15,3 @@ strictPeerDependencies: true
 # 公開から 3 日（分で書く）たっていない版は入れない。取り下げや乗っ取りに気づくまでの時間を置く。間接の依存と lockfile の中身にも効く。
 # 急いで上げるときは minimumReleaseAgeExclude に「名前@版」を 1 行に 1 つ書き、3 日を過ぎたら消す（名前だけや * だと、以後の版が待たずに入る）
 minimumReleaseAge: 4320
-patchedDependencies:
-  '@earendil-works/pi-ai@1.10.0': patches/@earendil-works__pi-ai@1.10.0.patch

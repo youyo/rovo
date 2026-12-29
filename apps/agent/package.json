@@ -9,11 +9,11 @@
     "@rovo/models": "workspace:*",
     "@rovo/web-format": "workspace:*",
     "@cloudflare/sandbox": "1.0.1",
-    "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-durable": "1.10.0",
-    "@earendil-works/pi-schema": "1.10.0",
-    "agents": "0.37.1"
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "agents": "0.38.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.4.4",

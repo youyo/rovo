@@ -2,6 +2,12 @@
 
 Notes for operators who update a running rovo deployment. The general deploy guide is [deploy.md](deploy.md) (Japanese); a Japanese version of this page is [UPGRADING.ja.md](UPGRADING.ja.md).
 
+## agents 0.38 and pi-durable 1.11 (dependency update)
+
+This release moves the agent Worker from `agents` 0.37.1 to 0.38.1 and from `@earendil-works/pi-ai` / `pi-durable` (and the chord and pi-schema packages) 1.10.0 to 1.11.0. The gateway and web Workers move to `agents` 0.38.1 too. pi-ai 1.11.0's gateway catalog lists `openai/gpt-6.3-astra` (decision 07), so the patch that added it is removed (`patches/` and the `patchedDependencies` entry are gone). pi-ai 1.12.0 is not used yet: `agents` 0.38.1 expects `~1.11.0`, and 1.12.0 was published on 2026-12-25, which is inside the 3-day `minimumReleaseAge`.
+
+The state upgrade check (`mise run test:guards:upgrade`) opens the pending-answer and completed agent states written by the previous release with this one.
+
 ## agents 0.37 and pi-durable 1.10 (dependency update)
 
 This release moves the agent Worker from `agents` 0.36.0 to 0.37.1 and from `@earendil-works/pi-ai` / `pi-durable` (and the chord and pi-schema packages) 1.9.1 to 1.10.0. The gateway and web Workers move to `agents` 0.37.1 too. The patch that adds `openai/gpt-6.3-astra` to the gateway catalog (decision 07) is rebuilt for 1.10.0, because pi-ai 1.10.0's gateway catalog still does not list that model (`patches/README.md`).

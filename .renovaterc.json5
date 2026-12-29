@@ -2,6 +2,8 @@
 // （GitHub App「Renovate」をこのリポジトリに入れると動く）。一部の依存は PR を作るだけで、マージは人がする（下の packageRules）。
 // 対象: pnpm（package.json と pnpm-lock.yaml）、mise.toml の道具、GitHub Actions（SHA 固定のまま）、
 // Terraform の provider と本体、Dockerfile のイメージ。
+// ファイル名は .renovaterc.json5 のままにする。.github/renovate.json5 などに戻さない。Renovate は最初に見つけた 1 つだけを読むので、
+// 取り込む側（下流）が直下に置く renovate.json5 を、この設定より先に読ませるため。
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [

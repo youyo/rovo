@@ -18,6 +18,29 @@ const box = async (page: Page, selector: string) => {
   return b as unknown as { x: number; y: number; width: number; height: number };
 };
 
+type Box = { y: number; height: number };
+
+/**
+ * 複数の要素の位置を同じ瞬間に測る。別々に測ると、間に届いた応答で並びが動いたとき、
+ * 動く前と後の位置を比べてしまう
+ */
+const boxesAtOnce = async (page: Page, selectors: string[]): Promise<Box[]> => {
+  // 位置は見えない要素でも取れるので、見えていることは別に確かめる（box と同じ）
+  for (const selector of selectors) {
+    await page.locator(selector).first().waitFor({ state: "visible" });
+  }
+  return page.evaluate(
+    (list) =>
+      list.map((selector) => {
+        const el = document.querySelector(selector);
+        if (!el) throw new Error(`${selector} が無い`);
+        const { y, height } = el.getBoundingClientRect();
+        return { y, height };
+      }),
+    selectors,
+  );
+};
+
 /** 台本のイベントの取り込みは非同期なので、手順が揃うまで開き直す */
 async function waitSteps(page: Page) {
   const steps = page.locator("ol.steps li.step");
@@ -36,9 +59,13 @@ test("(23) 背の高い画面: ステータスバーがビューポートの下�
     await page.setViewportSize({ width: 1280, height });
     await page.goto(taskPath(id("long")));
     await waitSteps(page);
-    const bar = await box(page, ".statusbar");
-    const consoleBox = await box(page, ".console");
-    const railBox = await box(page, "nav.rail");
+    // 一覧が届いた後の画面を測る。届くまでのステータスバーには「内訳」のボタンが無く、6px 低い
+    await expect(page.locator(".statusbar").getByRole("button", { name: "内訳" })).toBeVisible();
+    const [bar, consoleBox, railBox] = (await boxesAtOnce(page, [
+      ".statusbar",
+      ".console",
+      "nav.rail",
+    ])) as [Box, Box, Box];
     // 下に大きな空きが無い（下の余白を除いて下端）
     expect(bar.y + bar.height, `高さ ${height}`).toBeGreaterThanOrEqual(height - 40);
     expect(bar.y + bar.height).toBeLessThanOrEqual(height);
